@@ -11,7 +11,7 @@ for many environments at once.
   added mass). In air, in water, or by where the water's surface is.
 - **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
   water; level water or waves; wind and current.
-- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), friction on the wetted skin (ITTC 1957), and the
+- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), the waves a bobbing or rocking body makes, friction on the wetted skin (ITTC 1957), and the
   air on what is above the water.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
   on a CPU or a GPU.
@@ -130,6 +130,13 @@ share of it that is under. That water holds back as the body speeds up, and as m
 goes under it is given the body's motion - the slam of what hits the water, which leaves a body
 of mass m with m / (m + m_a) of its speed. Coming out, the body is not pushed.
 
+A body that heaves, rolls or pitches on the water makes waves, and they take its motion away. How
+much follows from the force the same waves would put on the body: the damping is
+1/2 rho w k e^(-2 k T) times the sum over the patches of its waterplane, two by two, of their areas,
+of what the motion lifts them by, and of J0(k r) for the distance r between them - w the frequency
+the body swings at by itself in that motion, k = w^2 / g, T its draught. The waves themselves are
+not drawn on the water and move nothing else.
+
 What of the shape is above the water meets the air in the same way as the rest meets the water:
 the pressure on its faces, by the air's density and the motion through the air (against the wind).
 
@@ -200,10 +207,11 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 
 ## Good to know
 
-- What floats is slowed by the water's pressure on its faces and by what it gives the water each
-  time it goes deeper. A body bobbing on the water comes to rest slowly (a cube dropped from
-  0.3 m still moves 1.5 cm after 10 s and 2 mm after 30 s): the waves it would make, which take
-  most of that motion away, are not modelled.
+- A body bobbing on the water comes to rest by the waves it makes (a cube dropped from 0.3 m
+  moves less than 1 mm after 10 s; without them it was 1.5 cm). Those waves are taken at the one
+  frequency the body swings at by itself, with its waterplane in up to four patches: right for
+  a body left to itself, rough for one that waves or a motor move at another frequency. The
+  waves of a body that goes along (a ship's wave resistance) or to and fro are not in it.
 - The water taken along is that of an ellipsoid of the shape's lengths with the shape's volume: a
   cube takes half its volume (measured: about 0.7), a thin square plate 0.64 of its side cubed
   (0.45). It is taken at the middle of what is under, without the water a long body takes along

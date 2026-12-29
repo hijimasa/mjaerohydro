@@ -443,8 +443,78 @@ class FloatingBodies:
             force = xp.where(xp.isfinite(xp.sum(force, -1))[..., None], force, 0.0)
             return xp.sum(force, 2), xp.sum(xp.cross(arm, force), 2)
 
+    def wave_making(self, mass, inertia, taken, points, under, R, centre_of_mass, water_density, gravity):
+        """What the waves a body makes hold of its motion: K, (B, L, 6, 6), on its velocity
+        and its turning about its centre of mass (the force and torque are -K times those).
+
+        A body that heaves, rolls or pitches on the water sends out waves, and they carry its
+        motion's energy away. How much follows from the force the same waves would put on
+        the body (Haskind): for a wave of number k, the weight of the water over its
+        waterplane, rho g a at each patch of it, weaker by e^(-k T) at its draught T, and
+        summed with the wave's phase from patch to patch. For a motion of frequency w that
+        gives the damping
+            b = 1/2 rho w k e^(-2 k T) sum over the patches v, w of a_v f_v a_w f_w J0(k r_vw),
+        f being what the motion moves a patch up by (1 heaving, its distance from the axis
+        rolling and pitching), r the distance between two patches, and k = w^2 / g. Of a small
+        body in long waves this is rho w^3 A^2 / (2 g) heaving and rho w k^3 I^2 / 4 rolling.
+        The frequency is the one the body swings at by itself in each of the three motions,
+        by the water's push back on it and its inertia with the water it takes along. The
+        patches of the waterplane are the voxels the water's surface is in.
+
+        Not in this: the waves of a body that goes along (a ship's wave resistance) or to and
+        fro, and waves on anything else - the water's surface does not show them.
+        """
+        xp = self.xp
+        B, L = self.num_envs, self.L
+        count = xp.where(self.voxel_count > 0.0, self.voxel_count, 1.0)
+        tall = self.extent_along(R[..., 2, :])  # of the shape, upwards
+        height = tall * NORMALIZED_VOXEL
+        volume = self.displaced_volume(mass) + xp.zeros((B, L))
+        cut = (under > 0.0) & (under < 1.0)
+        patch = xp.where(cut, (volume / count / xp.where(height > 0.0, height, 1.0))[..., None], 0.0)  # [m2] each
+        area = xp.sum(patch, -1)
+        safe_area = xp.where(area > 0.0, area, 1.0)
+        middle = xp.sum(points * patch[..., None], 2) / safe_area[..., None]
+        # Two level axes: along the link's x as far as that is level, and square to it.
+        level = xp.stack([R[..., 0, 0], R[..., 1, 0], R[..., 0, 0] * 0.0], -1)
+        length = xp.sqrt(xp.sum(level * level, -1))
+        fallback = xp.stack([length * 0.0 + 1.0, length * 0.0, length * 0.0], -1)
+        e1 = xp.where((length > 1e-6)[..., None], level / xp.where(length > 1e-6, length, 1.0)[..., None], fallback)
+        e2 = xp.stack([-e1[..., 1], e1[..., 0], e1[..., 0] * 0.0], -1)
+        up = xp.stack([e1[..., 0] * 0.0, e1[..., 0] * 0.0, e1[..., 0] * 0.0 + 1.0], -1)
+        out = points - middle[:, :, None, :]
+        xi, eta = xp.sum(out * e1[:, :, None, :], -1), xp.sum(out * e2[:, :, None, :], -1)
+        apart = xp.sqrt((xi[..., :, None] - xi[..., None, :]) ** 2 + (eta[..., :, None] - eta[..., None, :]) ** 2)
+        # What holds the body where it floats, and what it has to be moved: the frequencies.
+        share = xp.sum(under, -1) / count
+        draught = share * tall
+        floating = xp.sum(points[..., 2] * under, -1) / xp.where(share > 0.0, share * count, 1.0)  # where the buoyancy is
+        righting = volume * share * (floating - centre_of_mass[..., 2])
+        with_water = inertia + taken[..., 3:, 3:]
+        about = lambda e: xp.sum(e * xp.sum(with_water * e[..., None, :], -1), -1)
+        modes = [  # what a patch goes up by, what pushes back [m2, m4], what is moved, and where the motion is taken
+            (xi * 0.0 + 1.0, area, mass + taken[..., 2, 2]),
+            (eta, xp.sum(patch * eta * eta, -1) + righting, about(e1)),
+            (-xi, xp.sum(patch * xi * xi, -1) + righting, about(e2))]
+        arm = middle - centre_of_mass
+        zero = e1 * 0.0
+        reads = [xp.stack([up[..., k] for k in range(3)] + [xp.cross(arm, up)[..., k] for k in range(3)], -1),
+                 xp.stack([zero[..., k] for k in range(3)] + [e1[..., k] for k in range(3)], -1),
+                 xp.stack([zero[..., k] for k in range(3)] + [e2[..., k] for k in range(3)], -1)]
+        K = xp.zeros((B, L, 6, 6))
+        for (shape, stiffness, moved), read in zip(modes, reads):
+            swinging = (stiffness > 0.0) & (moved > 0.0) & (area > 0.0)
+            w = xp.sqrt(xp.where(swinging, water_density * gravity * stiffness / xp.where(moved > 0.0, moved, 1.0), 0.0))
+            k = w * w / gravity
+            lifted = patch * shape
+            summed = xp.sum(xp.sum(lifted[..., :, None] * lifted[..., None, :] * bessel_j0(xp, k[..., None, None] * apart), -1), -1)
+            b = 0.5 * water_density * w * k * xp.exp(-2.0 * k * draught) * xp.maximum(summed, 0.0)
+            b = xp.where(swinging & xp.isfinite(b), b, 0.0)
+            K = K + b[..., None, None] * read[..., :, None] * read[..., None, :]
+        return K
+
     def form_drag(self, body_mass, inertia, link_position, R, centre_of_mass, velocity, angular_velocity, water, time=0.0, dt=0.0,
-                  water_density=1000.0, current=(0.0, 0.0, 0.0), others=None, wind=(0.0, 0.0, 0.0)):
+                  water_density=1000.0, current=(0.0, 0.0, 0.0), others=None, wind=(0.0, 0.0, 0.0), gravity=9.81):
         """What the water does to the shape as it moves through it: its pressure on the faces,
         and the water the shape takes along (below). The pressure: on each pair of
         faces 1/2 rho cd A |u_n| u_n against u_n, what of the motion through the water is
@@ -465,6 +535,9 @@ class FloatingBodies:
         this. others: all else that acts on the body as far as it is known (its weight, the
         buoyancy), force and torque about the centre of mass, (B, L, 6) - for the first step,
         when it cannot yet be seen from the motion.
+
+        The waves the body makes as it heaves, rolls and pitches on the water take its motion
+        away (wave_making, with dt > 0 and gravity > 0).
 
         What of the shape is above the water meets the air in the same way: the pressure on
         its faces by the air's density and its motion through the air, which has the
@@ -548,6 +621,8 @@ class FloatingBodies:
                 taken[..., :3, 3:] = -(A @ at)
                 taken[..., 3:, :3] = at @ A
                 taken[..., 3:, 3:] = -(at @ A @ at)
+                if gravity > 0.0:
+                    K = K + self.wave_making(mass, inertia, taken, points, under, R, centre_of_mass, water_density, gravity)
                 before = xp.where((st["drag_known"] & (share >= st["share"]))[..., None, None], st["taken"], taken)
                 had = ((M + before) @ twist[..., None])[..., 0]
                 ahead = xp.solve(M + taken + dt * K, had + dt * (others + push))
@@ -561,6 +636,17 @@ class FloatingBodies:
             st["drag_twist"], st["drag"], st["drag_known"] = twist, wrench, free
             return wrench[..., 0:3], wrench[..., 3:6]
 
+
+
+def bessel_j0(xp, x):
+    """J0 of x >= 0 (Abramowitz and Stegun 9.4.1 and 9.4.3, to 5e-8)."""
+    t = (xp.minimum(x, 3.0) / 3.0) ** 2
+    small = 1.0 + t * (-2.2499997 + t * (1.2656208 + t * (-0.3163866 + t * (0.0444479 + t * (-0.0039444 + t * 0.00021)))))
+    big = xp.maximum(x, 3.0)
+    u = 3.0 / big
+    f = 0.79788456 + u * (-0.00000077 + u * (-0.0055274 + u * (-0.00009512 + u * (0.00137237 + u * (-0.00072805 + u * 0.00014476)))))
+    theta = big - 0.78539816 + u * (-0.04166397 + u * (-0.00003954 + u * (0.00262573 + u * (-0.00054125 + u * (-0.00029333 + u * 0.00013558)))))
+    return xp.where(x <= 3.0, small, f * xp.cos(theta) / xp.sqrt(big))
 
 
 def _sample(xp, water, points, time):

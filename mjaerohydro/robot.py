@@ -352,7 +352,7 @@ class RobotFluids:
         inertia = xp.sum((rot * self.float_group_inertia[..., None, :]) @ turned
                          + self.float_group_mass[..., None, None] * (xp.sum(r * r, -1)[..., None, None] * eye - r[..., :, None] * r[..., None, :]), 2)
         drag, turn = floats.form_drag(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
-                                      1000.0 * s.water_density, self.current, known, self.wind)
+                                      1000.0 * s.water_density, self.current, known, self.wind, lay.gravity)
         force = force + drag
         torque = torque + xp.cross(arm, drag) + turn
         live = (inside & (mass > 0.0))[..., None]

@@ -289,3 +289,84 @@ def test_the_wind_pushes_what_is_above_the_water():
         fluids.apply(data)
         mujoco.mj_step(model, data)
     assert abs(data.qvel[0] / (10.0 / (1 + math.sqrt(1000 / 1.225))) - 1) < 1e-3
+
+
+def j0(x):
+    return sum((-1) ** m * (x / 2) ** (2 * m) / math.factorial(m) ** 2 for m in range(40))
+
+
+def test_bessel_j0():
+    from mjaerohydro.backend import NumpyBackend
+    from mjaerohydro.buoyancy import bessel_j0
+
+    x = np.linspace(0.0, 12.0, 241)
+    np.testing.assert_allclose(bessel_j0(NumpyBackend(), x), [j0(v) for v in x], atol=1e-7)
+
+
+def waves_of(mass, inertia):
+    """What the waves hold of a slab 2 x 2 x 1 of 0.6 of the water's density, floating 0.6 deep."""
+    from mjaerohydro import FROM_GEOMETRY
+
+    bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=BOX, size=(2.0, 2.0, 1.0)), mode=FROM_GEOMETRY)])
+    where, upright = np.array([[[0.0, 0.0, -0.1]]]), np.eye(3)[None, None]
+    points, under, _, _ = bodies._voxels(where, upright, 0.0, 0.0)
+    return bodies.wave_making(np.array([mass]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)), points, under, upright, where,
+                              1000.0, 9.81)[0, 0]
+
+
+def test_the_waves_a_heaving_and_a_rolling_body_makes():
+    # Its waterplane: four patches of 1 m2, 1 m apart. 2400 kg on 1000 x 9.81 x 4 N/m heave
+    # at w = 4.04 rad/s, waves of k = w2 / g = 1.67 /m:
+    # b = 1/2 rho w k e^(-2 k T) x 4 (1 + 2 J0(k) + J0(k sqrt 2)).
+    K = waves_of(2400.0, 800.0)
+    w = math.sqrt(1000 * 9.81 * 4 / 2400)
+    k = w * w / 9.81
+    np.testing.assert_allclose(K[2, 2], 0.5 * 1000 * w * k * math.exp(-1.2 * k) * 4 * (1 + 2 * j0(k) + j0(k * math.sqrt(2))), rtol=1e-6)
+    # Rolling: held upright by the waterplane (4 x 0.5^2 m4) less what the weight above the
+    # buoyancy takes (2.4 m3 x 1/6 m), 800 kg m2: w = 2.71 rad/s. The patches go up and down
+    # against each other: b = 1/2 rho w k e^(-2 k T) (1 - J0(k sqrt 2)).
+    w = math.sqrt(1000 * 9.81 * 0.6 / 800)
+    k = w * w / 9.81
+    rolling = 0.5 * 1000 * w * k * math.exp(-1.2 * k) * (1 - j0(k * math.sqrt(2)))
+    np.testing.assert_allclose([K[3, 3], K[4, 4]], [rolling, rolling], rtol=1e-6)
+    assert np.abs(K - np.diag(np.diag(K))).max() < 1e-9 and K[0, 0] == K[1, 1] == K[5, 5] == 0.0
+    assert np.linalg.eigvalsh(K).min() > -1e-9  # it only takes
+
+
+def test_a_small_body_in_long_waves():
+    # So heavy that it swings slowly, the waves far longer than it is: rho w3 A2 / (2 g)
+    # heaving, rho w k3 I2 / 4 rolling (I the waterplane's second moment, 1 m4).
+    K = waves_of(2.4e6, 8e5)
+    w = math.sqrt(1000 * 9.81 * 4 / 2.4e6)
+    assert abs(K[2, 2] / (1000 * w ** 3 * 16 / (2 * 9.81)) - 1) < 3e-3
+    w = math.sqrt(1000 * 9.81 * 0.6 / 8e5)
+    assert abs(K[3, 3] / (1000 * w * (w * w / 9.81) ** 3 * 1.0 / 4) - 1) < 3e-3
+
+
+def test_what_is_all_under_or_would_fall_over_makes_no_waves():
+    bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=BOX, size=(2.0, 2.0, 1.0)), density=0.6)])
+    upright = np.eye(3)[None, None]
+    for z, inertia, quiet in ((-3.0, 800.0, [2, 3, 4]), (-0.1, 800.0, []), (0.4, 800.0, [3, 4])):  # deep; afloat; riding high, top-heavy
+        where = np.array([[[0.0, 0.0, z]]])
+        points, under, _, _ = bodies._voxels(where, upright, 0.0, 0.0)
+        K = bodies.wave_making(np.array([2400.0]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)), points, under, upright,
+                               where + [0.0, 0.0, 3.0 if z > 0 else 0.0], 1000.0, 9.81)[0, 0]
+        assert np.isfinite(K).all() and all(K[i, i] == 0.0 for i in quiet) and all(K[i, i] > 0.0 for i in {2, 3, 4} - set(quiet))
+
+
+def test_a_bobbing_and_a_rocking_slab_come_to_rest():
+    # 0.6 x 0.6 x 0.1 of half the water's density, let go 3 cm too high and 5 degrees aslant.
+    model = body('type="box" size="0.3 0.3 0.05"', mass=18.0, inertia="0.555 0.555 1.08")
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2] = 0.03
+    data.qpos[3:7] = [math.cos(math.radians(2.5)), math.sin(math.radians(2.5)), 0.0, 0.0]
+    mujoco.mj_forward(model, data)
+    swing = []
+    for i in range(5000):
+        fluids.apply(data)
+        mujoco.mj_step(model, data)
+        swing.append((abs(data.qpos[2]), abs(data.qpos[4])))
+    swing = np.array(swing)
+    assert swing[:500].max(axis=0)[0] > 0.02 and swing[:500].max(axis=0)[1] > 0.02  # it did swing
+    assert swing[4000:].max(axis=0)[0] < 2e-4 and swing[4000:].max(axis=0)[1] < 2e-3
