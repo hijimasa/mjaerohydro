@@ -11,6 +11,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 | `test_hydro_golden.py` | the same for the water: 13 set-ups x 2 moves x 60 steps (box, sphere, cylinder, mesh; waves; into and out of the water's box; each part of the resistance), 400 points of the surface, 100 of the noise | within 1e-9 |
 | `test_added_mass.py` | a thin plate's added mass: its size, along the normal only, at the middle of the chord, a gust, pitching; a body lighter than the water it takes along | 1e-9; 10 % in MuJoCo |
 | `test_turning_surface.py` | a wing in one piece that turns: rolling in flight against the lifting line and against strips, spinning in still air and turning about its normal against numbers worked out by hand | 1 to 2 %; 1e-9 in still air |
+| `test_pitching_surface.py` | a wing that turns about its span: in flight against thin aerofoil theory (the flow at three quarters of the chord, the force of the rate), on the lifting line, spinning in still air and broadside against the drag of each place worked out by hand | 1 %; 0.5 % in still air |
 | `test_implicit.py` | a glider thrown into water: steps of 2 ms against steps of 0.2 ms; forces held for ten steps; with the water it takes along; all in water; in air against the forces of the moment; a plate sinking at the speed its weight is met at; a surface fixed to the world | 3 % of the speed, 2 cm; 0.4 % in air; 1e-3 |
 | `test_reference.py` | a boat on waves in wind and current (8 s) in the reference simulator | 3e-14 m (1e-6 allowed) |
 | `test_mujoco.py` | numbers worked out by hand: sinking, rising, pushed, drifting; a wing's lift and drag; surfaces on sites and bodies, floating geoms (box, sphere, cylinder, mesh) | 2e-3 m/s, 2e-3 N |
@@ -50,6 +51,9 @@ These things here are not as in that C++, on purpose, because it was wrong there
 - A wing in one piece that turns has the flow of each place along its span. (There it had the
   flow of its middle, and nothing held it against rolling.) The golden file comes from the C++
   with this added.
+- A wing that turns about its span is held as thin aerofoil theory says, and past the stall by
+  the drag of each place of its chord. (There it had the flow of its origin, and nothing but
+  the lift's change held it.) The golden file comes from the C++ with this added.
 - The lift is square to the flow. (There it was along the surface's normal, which makes drag of
   lift: 2 N of 25 N at 5 degrees.) The golden file comes from the C++ with this changed too.
 - A wing in elements with induced velocity is a lifting line. (There the loss towards the tip

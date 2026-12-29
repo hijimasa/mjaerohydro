@@ -54,9 +54,31 @@ def test_speeding_up_along_the_chord_or_the_span_takes_no_air_along(backend):
 
 def test_pitching_faster_and_faster_moves_the_middle_of_the_chord(backend):
     # Nose down at 2 rad/s2 (about the span, to the left): the middle of the chord, 0.075 m
-    # behind, speeds up upwards at 0.15 m/s2.
-    force, _ = added(backend, lambda t: np.array([-8.0, 0.0, 0.0]), lambda t: np.array([0.0, 2.0 * t, 0.0]))
+    # behind, speeds up upwards at 0.15 m/s2. (In still air: in a flow along the chord the
+    # turning itself changes the flow along the normal, which is not this force but the one of
+    # test_pitching_surface.py.)
+    force, _ = added(backend, lambda t: np.array([0.0, 0.0, 0.0]), lambda t: np.array([0.0, 2.0 * t, 0.0]))
     np.testing.assert_allclose(force[1:], np.tile([0.0, 0.0, -MASS * 0.15], (4, 1)), rtol=1e-9, atol=1e-12)
+
+
+def test_a_wing_pitching_evenly_in_flight_takes_no_air_along(backend):
+    # The flow along the normal changes as the wing turns in the flow along its chord, but
+    # nothing speeds up: what holds the wing then is the force of the rate, and no added mass.
+    rate = 0.4
+
+    def frame_at(t):
+        c, s = math.cos(rate * t), math.sin(rate * t)
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])  # turned nose down, about y
+
+    xp = backend
+    one = lambda v: xp.array(np.array(v, dtype=float).reshape(1, 1, 3))
+    pair = [AeroSurfaces([dataclasses.replace(WING, enable_added_mass=on)], backend=backend) for on in (True, False)]
+    for k in range(6):
+        frame = frame_at(k * DT)
+        got = [s.calculate(one([-8.0, 0.0, 0.0]), one(frame[:, 0]), one(frame[:, 1]), one(frame[:, 2]), one([0.0, 0.0, 0.0]), DT,
+                           one([0.0, rate, 0.0])) for s in pair]
+        apart = xp.to_numpy(got[0][0] - got[1][0])[0, 0]
+        assert np.abs(apart).max() < 0.02 * MASS * rate * 8.0  # (but for the step's own length)
 
 
 def test_a_gust_pushes_as_a_wing_speeding_up_the_other_way(backend):

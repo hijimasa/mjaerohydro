@@ -356,6 +356,46 @@ class AeroSurfaces:
     def _pitching_moment(self, forward, left, size):
         return left * (-size)[..., None]  # about the span
 
+    def _met_while_pitching(self, ly, lz, rate, chord, d, slope, skip_induced_drag, extra, twist=0.0):
+        """The flow along the normal that sets the angle of attack of a section that turns
+        about the span at 'rate' [rad/s, nose down]: ly is that flow at the surface's origin,
+        a quarter of the chord behind the leading edge; s behind it the flow is ly - s rate.
+
+        With the flow on, a thin aerofoil's circulation is that of the flow at three quarters
+        of the chord (thin aerofoil theory: a wing that pitches up lifts more while it does).
+        With the flow off there is no such place, and the plate has the flow of its middle.
+        """
+        xp = self.xp
+        middle = ly - 0.25 * chord * rate
+        stalled = self._coefficients(xp.atan2(middle, -lz) + twist, slope, d, skip_induced_drag, extra=extra)[3]
+        return ly - (0.5 - 0.25 * stalled) * chord * rate
+
+    def _held_against_pitching(self, ly, lz, rate, chord, width, density, stalled):
+        """What holds a section of 'width' against turning about the span, besides the lift of
+        the flow it meets: a force along the normal at three quarters of the chord, another
+        at the middle of the chord, and a torque about the span (to the left).
+
+        With the flow on: thin aerofoil theory's force without circulation that goes with the
+        rate, rho pi (c/2)^2 U rate, at three quarters of the chord; about the quarter of the
+        chord that is the pi/8 rho U c^3 rate of the books. With the flow off: each place
+        along the chord is pushed by the flow across it, 1/2 rho cd w |w|, w = the flow along
+        the normal there; summed over the chord, less what the plate has of it already with
+        the flow of its middle everywhere. A plate turning about its middle in still fluid is
+        held with rho cd rate^2 c^4 / 64 a metre of span.
+        """
+        xp = self.xp
+        force = (1.0 - stalled) * density * math.pi * chord * chord / 4.0 * width * rate * lz
+        middle = ly - 0.25 * chord * rate
+        cd = 1.98 * (1.0 - 0.41 * (1.0 - xp.exp(-17.0 / xp.maximum(self.ar, 0.1))))
+        across, torque = -middle * xp.abs(middle), 0.0
+        for place, share in zip(SPAN_PLACES, SPAN_SHARES):  # (the same six places, along the chord)
+            behind = place * chord
+            w = middle - behind * rate
+            across = across + share * w * xp.abs(w)
+            torque = torque + share * behind * w * xp.abs(w)
+        off = stalled * 0.5 * density * cd[..., None] * width * chord
+        return force, off * across, off * torque
+
     def _local(self, v, forward, left, up):
         """A world vector in the surface's frame, as (right, up, ahead)."""
         xp = self.xp
@@ -382,16 +422,19 @@ class AeroSurfaces:
         if angular is not None:
             flow = flow - xp.cross(f3(angular), out)
         ly, lz = xp.sum(flow * f3(up), -1), xp.sum(flow * f3(forward), -1)
+        origin_y, rate, chord = ly, 0.0, self.chord[..., None]
         if angular is not None:
-            stalled = self._coefficients(xp.atan2(ly, -lz), d["slope"][..., None], d, False, extra=(1,))[3]
+            rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left: nose down
+            stalled = self._coefficients(xp.atan2(ly - 0.25 * chord * rate, -lz), d["slope"][..., None], d, False, extra=(1,))[3]
             share = self.uneven[..., None] + (1.0 - self.uneven[..., None]) * stalled
             middle = xp.sum(fluid * up, -1)[..., None]
             ly = middle + (ly - middle) * share
+            ly = ly + (self._met_while_pitching(origin_y, lz, rate, chord, d, d["slope"][..., None], False, (1,)) - origin_y)
         speed2 = ly * ly + lz * lz
         active = (speed2 >= 0.0001) & ~self.blade[..., None]
         speed = xp.sqrt(xp.where(active, speed2, 1.0))
         aoa = xp.atan2(ly, -lz)
-        cl, cd, cm, _ = self._coefficients(aoa, d["slope"][..., None], d, False, extra=(1,))
+        cl, cd, cm, flow_off = self._coefficients(aoa, d["slope"][..., None], d, False, extra=(1,))
         cl = xp.clip(cl, -MAX_CL, MAX_CL)
         cd = xp.clip(cd, 0.0, MAX_CD)
         area = (self.chord * self.span)[..., None] * xp.array(SPAN_SHARES)
@@ -403,9 +446,18 @@ class AeroSurfaces:
         force = lift_dir * (cl * q)[..., None] + drag_dir * (cd * q)[..., None]
         torque = f3(left) * (-(cm * q * self.chord[..., None]))[..., None] + xp.cross(f3(relative) + out, force)
         mask = active[..., None]
+        force, torque = xp.sum(xp.where(mask, force, 0.0), 2), xp.sum(xp.where(mask, torque, 0.0), 2)
+        if angular is not None:
+            push, across, turn = self._held_against_pitching(origin_y, lz, rate, chord, self.span[..., None] * xp.array(SPAN_SHARES),
+                                                             self.density[..., None], flow_off)
+            there = ~self.blade[..., None, None]
+            push, across = xp.where(there, f3(up) * push[..., None], 0.0), xp.where(there, f3(up) * across[..., None], 0.0)
+            force = force + xp.sum(push + across, 2)
+            torque = torque + xp.sum(xp.cross(f3(relative) + out - f3(forward) * (0.5 * chord)[..., None], push)
+                                     + xp.cross(f3(relative) + out - f3(forward) * (0.25 * chord)[..., None], across)
+                                     + xp.where(there, f3(left) * turn[..., None], 0.0), 2)
         middle = len(SPAN_PLACES) // 2
-        return (xp.sum(xp.where(mask, force, 0.0), 2), xp.sum(xp.where(mask, torque, 0.0), 2),
-                aoa[..., middle], cl[..., middle], cd[..., middle])
+        return force, torque, aoa[..., middle], cl[..., middle], cd[..., middle]
 
     def _induced(self, cl, velocity):
         """The momentum model (rotors): the induced velocity (its y, the only part there is)
@@ -450,6 +502,10 @@ class AeroSurfaces:
         offset = f3(left) * self.e_pos[..., None]
         flow = f3(fluid) - xp.cross(f3(angular), offset)
         lx, ly, lz = self._local(flow, f3(forward), f3(left), f3(up))
+        origin_y = ly
+        rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left: nose down
+        section = xp.where(self.lifting, self.lift_slope, d["slope"])[..., None]
+        ly = self._met_while_pitching(ly, lz, rate, self.e_chord, d, section, True, (E,), self.e_twist)
         velocity = xp.stack([lx, ly, lz], -1)
         moving = (xp.sum(velocity * velocity, -1) >= 0.0001) & valid
         st["e_velocity"] = xp.where(valid[..., None], velocity, st["e_velocity"])
@@ -531,7 +587,7 @@ class AeroSurfaces:
         # The forces.
         effective = velocity + induced
         aoa = xp.atan2(effective[..., 1], -effective[..., 2]) + self.e_twist
-        cl, cd, cm, _ = self._coefficients(aoa, slope * tip_loss, d, True, extra=(E,))
+        cl, cd, cm, flow_off = self._coefficients(aoa, slope * tip_loss, d, True, extra=(E,))
         V = xp.sqrt(xp.sum(velocity * velocity, -1))
         if bool(self.wagner.any()):
             # The circulation lags behind the angle of attack.
@@ -569,6 +625,13 @@ class AeroSurfaces:
         m = moving[..., None]
         total_force = xp.sum(xp.where(m, force, 0.0), 2)
         total_torque = xp.sum(xp.where(m, moment + pitching, 0.0), 2)
+        push, across, turn = self._held_against_pitching(origin_y, lz, rate, self.e_chord, self.e_span, self.density[..., None], flow_off)
+        there = (valid & (xp.zeros((B, 1, 1)) == 0.0))[..., None]
+        push, across = xp.where(there, f3(up) * push[..., None], 0.0), xp.where(there, f3(up) * across[..., None], 0.0)
+        total_force = total_force + xp.sum(push + across, 2)
+        total_torque = total_torque + xp.sum(xp.cross(arm - f3(forward) * (0.5 * self.e_chord)[..., None], push)
+                                             + xp.cross(arm - f3(forward) * (0.25 * self.e_chord)[..., None], across)
+                                             + xp.where(there, f3(left) * turn[..., None], 0.0), 2)
         if bool(self.added_mass.any()) and dt > 0.0:
             # The fluid a thin plate takes along when it speeds up square to itself: as much as
             # a cylinder about its chord holds, rho pi (c/2)^2 a metre of span. The force is
@@ -583,8 +646,10 @@ class AeroSurfaces:
                                      arm - f3(forward) * (0.25 * self.e_chord)[..., None], up)
             if self.added_mass_as_inertia:
                 return total_force, total_torque
-            normal = velocity[..., 1] - 0.25 * self.e_chord * pitching_rate
-            fresh = xp.where(on & st["am_has"], mass * (normal - st["am_normal"]) / dt, 0.0)
+            # (The part of that rate which comes of the plate's turning in a flow along its
+            # chord is the force of _held_against_pitching, and not here again.)
+            normal = origin_y - 0.25 * self.e_chord * pitching_rate
+            fresh = xp.where(on & st["am_has"], mass * ((normal - st["am_normal"]) / dt - pitching_rate * lz), 0.0)
             # The change is the last step's, and so is the force: on a body lighter than the
             # fluid it takes along (a fin in water) that would go wrong, each step undoing more
             # than the one before. Taken M / (M + m) of the way from the last force, it comes to
