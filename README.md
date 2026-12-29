@@ -206,6 +206,11 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   the downwash and the induced drag. Below the stall the two lift the same within a few per cent,
   but the plate drags more (CD 0.12 against 0.05 at 10 degrees, aspect ratio 6). Past the stall
   both are the same flat plate (CD 1.2 broadside). Six elements are enough.
+- A wing in one piece that turns has at each place along its span the flow it meets there (six
+  places): rolling it is held as the lifting line holds a wing (1.12 N m against 1.13 for 24
+  elements, 0.3 m x 1.6 m at 12 m/s and 0.5 rad/s), spinning in still air by the drag of each
+  place. Turning about the span, a wing in one piece or in elements still has the flow of one
+  place of its chord.
 - The lifting line is for wings of an aspect ratio of 3 or more. The sections stall at their own
   angle in the downwash, so a wing in elements stalls a few degrees later than one in one piece.
 - The added mass (`enable_unsteady_effects`, wings in elements) is a thin plate's: the fluid of a

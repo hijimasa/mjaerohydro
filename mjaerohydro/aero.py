@@ -30,6 +30,11 @@ MAX_DOWNWASH = 0.5  # of the speed across the span: what a lifting line may turn
 STALL_PASSES = 3  # see _blade_elements()
 TIP_INSET = 0.15  # of an element's width: see lifting_line()
 WAKE_TIME = 0.15  # [s] in which the downwash of a "simple wake" follows the lifting line
+# Where along the span a surface in one piece is looked at (in spans from the middle, to
+# the left), and the share of the area each place stands for: Gauss's three of each half.
+_G = 0.5 * math.sqrt(0.6)
+SPAN_PLACES = tuple(0.25 * (side * (1.0 + g)) for side in (-1.0, 1.0) for g in ((_G * 2.0), 0.0, -(_G * 2.0)))
+SPAN_SHARES = tuple(0.5 * w for _ in (0, 1) for w in (5.0 / 18.0, 8.0 / 18.0, 5.0 / 18.0))
 
 AIR, WATER, AUTO = 0, 1, 2  # <fluid_medium>
 NONE, PRANDTL, MOMENTUM, SIMPLE_WAKE = 0, 1, 2, 3  # <induced_velocity_model>
@@ -107,6 +112,22 @@ def lifting_line(position, width, chord, lift_slope):
     return downwash, solve
 
 
+def uneven_share(span, chord, lift_slope, wing_slope, elements=60):
+    """How much of a difference of the angle of attack along the span a wing in one piece is
+    to feel, for its lift to be the lifting line's. The slope of the finite wing is for the
+    same angle all along; with more on the one half and less on the other (a wing that
+    rolls) each half is in the other's upwash and its own downwash, and less of the
+    difference is left: 0.70 of it at an aspect ratio of 5.3, 0.76 at 10."""
+    if span <= 0.0 or chord <= 0.0 or abs(wing_slope) < 1e-12:
+        return 1.0
+    width = np.full(elements, span / elements)
+    y = (np.arange(elements) + 0.5) * span / elements - 0.5 * span
+    _, solve = lifting_line(y, width, np.full(elements, chord), lift_slope)
+    line = float(np.sum((solve @ (0.5 * chord * lift_slope * y)) * y))
+    strips = float(np.sum(0.5 * chord * wing_slope * y * y))
+    return min(max(line / strips, 0.0), 1.0)
+
+
 class AeroSurfaces:
     """The surfaces of one robot in num_envs environments: AeroSurface and what
     AerodynamicsController does around it (SurfaceDriver in the C++).
@@ -127,6 +148,8 @@ class AeroSurfaces:
         self.chord, self.span = per(lambda s: s.chord), per(lambda s: s.span)
         self.ar = per(lambda s: s.effective_aspect_ratio())
         self.lift_slope = per(lambda s: s.lift_slope)
+        self.uneven = per(lambda s: uneven_share(s.span, s.chord, s.lift_slope, s.lift_slope * s.effective_aspect_ratio() / (
+            s.effective_aspect_ratio() + 2.0 * (s.effective_aspect_ratio() + 4.0) / (s.effective_aspect_ratio() + 2.0))))
         self.zero_lift = per(lambda s: s.zero_lift_aoa * DEG)
         self.stall_high_air, self.stall_low_air = per(lambda s: s.stall_angle_high_air * DEG), per(lambda s: s.stall_angle_low_air * DEG)
         self.stall_high_water, self.stall_low_water = per(lambda s: s.stall_angle_high_water * DEG), per(lambda s: s.stall_angle_low_water * DEG)
@@ -338,27 +361,51 @@ class AeroSurfaces:
         xp = self.xp
         return -xp.sum(v * left, -1), xp.sum(v * up, -1), xp.sum(v * forward, -1)
 
-    def _quasi_steady(self, fluid, forward, left, up, relative, dt, d):
-        """One element: the flow in the plane of the chord and the normal."""
-        xp, st = self.xp, self.state
-        _, ly, lz = self._local(fluid, forward, left, up)
+    def _quasi_steady(self, fluid, forward, left, up, relative, dt, d, angular=None):
+        """A surface in one piece: the flow in the plane of the chord and the normal.
+
+        A surface that turns meets another flow at each place along its span: rolling, more
+        from below on the one side and from above on the other, which is what holds a wing
+        against rolling; turning about its normal, faster on the one side. So the forces are
+        summed over the span, at three places of each half (Gauss's, which sum a flow that
+        changes evenly along the half as the whole of it would), each with the flow it meets
+        and where it is. A surface that does not turn has the forces of its middle.
+
+        Below the stall the wing's own downwash evens out part of such a difference along the
+        span (uneven_share); with the flow off there is none, and each place has its own flow.
+        """
+        xp = self.xp
+        f3 = lambda x: x[:, :, None, :]  # (B, S, 3) -> (B, S, 1, 3)
+        along = xp.array(SPAN_PLACES) * self.span[..., None]  # (S, N) to the left of the middle
+        out = f3(left) * along[..., None]  # (B, S, N, 3)
+        flow = f3(fluid) + xp.zeros(tuple(out.shape))
+        if angular is not None:
+            flow = flow - xp.cross(f3(angular), out)
+        ly, lz = xp.sum(flow * f3(up), -1), xp.sum(flow * f3(forward), -1)
+        if angular is not None:
+            stalled = self._coefficients(xp.atan2(ly, -lz), d["slope"][..., None], d, False, extra=(1,))[3]
+            share = self.uneven[..., None] + (1.0 - self.uneven[..., None]) * stalled
+            middle = xp.sum(fluid * up, -1)[..., None]
+            ly = middle + (ly - middle) * share
         speed2 = ly * ly + lz * lz
-        active = (speed2 >= 0.0001) & ~self.blade
+        active = (speed2 >= 0.0001) & ~self.blade[..., None]
         speed = xp.sqrt(xp.where(active, speed2, 1.0))
         aoa = xp.atan2(ly, -lz)
-        cl, cd, cm, _ = self._coefficients(aoa, d["slope"], d, False)
+        cl, cd, cm, _ = self._coefficients(aoa, d["slope"][..., None], d, False, extra=(1,))
         cl = xp.clip(cl, -MAX_CL, MAX_CL)
         cd = xp.clip(cd, 0.0, MAX_CD)
-        q = 0.5 * self.density * speed2
-        area = self.chord * self.span
-        drag_dir = up * (ly / speed)[..., None] + forward * (lz / speed)[..., None]
+        area = (self.chord * self.span)[..., None] * xp.array(SPAN_SHARES)
+        q = 0.5 * self.density[..., None] * speed2 * area
+        drag_dir = f3(up) * (ly / speed)[..., None] + f3(forward) * (lz / speed)[..., None]
         # The lift square to the flow (across the span), on the side of the surface's normal.
         side = xp.where(lz <= 0.0, 1.0, -1.0)
-        lift_dir = (forward * (ly / speed)[..., None] - up * (lz / speed)[..., None]) * side[..., None]
-        force = lift_dir * (cl * q * area)[..., None] + drag_dir * (cd * q * area)[..., None]
-        torque = self._pitching_moment(forward, left, cm * q * area * self.chord) + xp.cross(relative, force)
+        lift_dir = (f3(forward) * (ly / speed)[..., None] - f3(up) * (lz / speed)[..., None]) * side[..., None]
+        force = lift_dir * (cl * q)[..., None] + drag_dir * (cd * q)[..., None]
+        torque = f3(left) * (-(cm * q * self.chord[..., None]))[..., None] + xp.cross(f3(relative) + out, force)
         mask = active[..., None]
-        return xp.where(mask, force, 0.0), xp.where(mask, torque, 0.0), aoa, cl, cd
+        middle = len(SPAN_PLACES) // 2
+        return (xp.sum(xp.where(mask, force, 0.0), 2), xp.sum(xp.where(mask, torque, 0.0), 2),
+                aoa[..., middle], cl[..., middle], cd[..., middle])
 
     def _induced(self, cl, velocity):
         """The momentum model (rotors): the induced velocity (its y, the only part there is)
@@ -567,7 +614,7 @@ class AeroSurfaces:
             d = self._derive()
             if angular_velocity is None:
                 angular_velocity = xp.zeros((self.num_envs, self.S, 3))
-            force, torque, _, _, _ = self._quasi_steady(fluid_velocity, forward, left, up, relative_position, dt, d)
+            force, torque, _, _, _ = self._quasi_steady(fluid_velocity, forward, left, up, relative_position, dt, d, angular_velocity)
             if bool(self.blade.any()):
                 bf, bt = self._blade_elements(fluid_velocity, forward, left, up, relative_position, dt, angular_velocity, d)
                 blade = self.blade[..., None]
