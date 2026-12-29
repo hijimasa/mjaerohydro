@@ -5,6 +5,7 @@ import numpy as np
 
 from mjaerohydro.aero import NONE, AeroSurfaces, SurfaceSpec
 
+CAMBER = 0.5 * 3.141592653589793 * 4.0 / 57.29577951308232  # the camber's moment, nose down: pi/2 times the angle of no lift
 WING = SurfaceSpec(chord=0.6, span=1.8, zero_lift_aoa=-4.0, stall_angle_high_air=20.0, stall_angle_low_air=-20.0,
                    skin_friction_air=0.015)
 
@@ -18,7 +19,7 @@ def level(backend, flow):
 def test_coefficients_below_the_stall(backend):
     surfaces = AeroSurfaces([WING], backend=backend)
     cl, cd, cm = (float(backend.to_numpy(c)[0, 0]) for c in surfaces.coefficients(0.0))
-    assert abs(cl - 0.226772) < 1e-6 and abs(cd - 0.025383) < 1e-6 and abs(cm + 0.018238) < 1e-6
+    assert abs(cl - 0.226772) < 1e-6 and abs(cd - 0.025383) < 1e-6 and abs(cm + 0.018238 + CAMBER) < 1e-6
     cl, cd, cm = (float(backend.to_numpy(c)[0, 0]) for c in surfaces.coefficients(np.radians(5.0), True))
     assert abs(cl - 0.510238) < 1e-6 and abs(cd - (0.015 + 0.01 * np.radians(9.0) ** 2)) < 1e-9
     # A section's lift is at the quarter of the chord; its moment there is the camber's, pi/2 times the angle of no lift.
@@ -32,7 +33,7 @@ def test_a_wing_in_a_head_wind(backend):
     surfaces = AeroSurfaces([WING], backend=backend)
     force, torque = (backend.to_numpy(x)[0, 0] for x in surfaces.calculate(*level(backend, [-20.0, 0.0, 0.0]), 0.02))
     np.testing.assert_allclose(force, [-264.6 * 0.025383, 0.0, 264.6 * 0.226772], atol=2e-4)
-    np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * 0.018238, 0.0], atol=2e-4)
+    np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * (0.018238 + CAMBER), 0.0], atol=2e-4)
 
 
 def test_blade_elements_carry_the_same_lift(backend):

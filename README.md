@@ -53,7 +53,7 @@ Python 3.10 or later.
   <freejoint/>
   <geom name="hull" type="box" size="0.4 0.1 0.05" mass="2"/>
   <site name="wing" pos="0.05 0 0.03"/>            <!-- x: the chord, ahead; y: the span, to the left; z: the normal -->
-  <site name="tail" pos="-0.4 0 0.03"/>
+  <site name="tail" pos="-0.4 0 0.03" euler="0 12 0"/>   <!-- 12 degrees nose down: it holds the nose up -->
   <site name="fin" pos="-0.4 0 0.1" euler="90 0 0"/>
 </body>
 ```
@@ -74,13 +74,14 @@ fluids = MujocoFluids(
     water=Water(0.0), wind=(3.0, 0.0, 0.0), current=(0.2, 0.0, 0.0))
 print(fluids.notes)             # what was left out, and why
 
+data.qvel[0] = 10.0             # thrown level at 10 m/s
 mujoco.mj_forward(model, data)
 for _ in range(10000):
     fluids.apply(data)          # before every mj_step: adds to xfrc_applied (and takes its last addition out)
     mujoco.mj_step(model, data)
 ```
 
-This one glides down from 20 m, lands on the water and floats.
+This one glides 130 m down from 20 m, lands on the water and floats.
 
 ### `Surface`: a wing or a fin
 
@@ -216,10 +217,12 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   of the chord the pi/8 rho U c^3 rate of the books). With the flow off, each place along the chord
   is pushed by the flow across it: a plate spinning in still air is held with rho cd rate^2 c^4 / 64
   a metre of span about its middle.
-- The lift of a wing in elements is at the quarter of the chord (the site) while the flow is on,
-  with the section's own moment there: of the camber, pi/2 times `zero_lift_aoa` (in radians; -0.057
-  for -2.08 degrees, where a NACA 2412 has -0.053), and of the flap as thin aerofoil theory has it.
-  A wing in one piece is Khan and Nahon's plate, whose lift is 0.075 of the chord behind that.
+- The lift of a wing in elements is at the quarter of the chord (the site) while the flow is on;
+  that of a wing in one piece, Khan and Nahon's plate, 0.075 of the chord behind that. Both have
+  the section's own moment besides, which is there with no lift as well: of the camber, pi/2 times
+  `zero_lift_aoa` (in radians; -0.057 for -2.08 degrees, where a NACA 2412 has -0.053), and of the
+  flap as thin aerofoil theory has it. It takes the nose down: a wing with camber wants a tail
+  that pushes down (in the example above the tail is set 12 degrees nose down).
 - The lifting line is for wings of an aspect ratio of 3 or more. The sections stall at their own
   angle in the downwash, so a wing in elements stalls a few degrees later than one in one piece.
 - The added mass (`enable_unsteady_effects`, wings in elements) is a thin plate's: the fluid of a

@@ -54,9 +54,10 @@ These things here are not as in that C++, on purpose, because it was wrong there
 - A wing that turns about its span is held as thin aerofoil theory says, and past the stall by
   the drag of each place of its chord. (There it had the flow of its origin, and nothing but
   the lift's change held it.) The golden file comes from the C++ with this added.
-- The lift of a wing in elements is at the quarter of the chord, with the camber's and the
-  flap's moment. (There it was at the middle of the chord.) The golden file comes from the C++
-  with this changed.
+- The lift of a wing in elements is at the quarter of the chord, and a wing in one piece or in
+  elements has the camber's and the flap's moment. (There the elements' lift was at the middle
+  of the chord, and a wing with no lift had no moment.) The golden file comes from the C++ with
+  this changed.
 - The lift is square to the flow. (There it was along the surface's normal, which makes drag of
   lift: 2 N of 25 N at 5 degrees.) The golden file comes from the C++ with this changed too.
 - A wing in elements with induced velocity is a lifting line. (There the loss towards the tip

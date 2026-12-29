@@ -334,7 +334,9 @@ class AeroSurfaces:
             eff = aoa - zero - induced
             tangential = friction * xp.cos(eff)
             normal = (lift + xp.sin(eff) * tangential) / xp.cos(eff)
-            low_c = (lift, normal * xp.sin(eff) + tangential * xp.cos(eff), -normal * proportion(eff))
+            # (The plate's force a little behind the quarter of the chord, and the moment of
+            # the camber and the flap, which a wing has with no lift as well.)
+            low_c = (lift, normal * xp.sin(eff) + tangential * xp.cos(eff), up(d["moment"]) - normal * proportion(eff))
         # Stalled: the flow has come off, the surface is a flat plate.
         lift_at_stall = slope * (xp.where(aoa > high, high, low) - zero)
         induced = xp.where(ar > 0.01, lift_at_stall / (math.pi * ar), 0.0)

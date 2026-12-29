@@ -57,7 +57,7 @@ def test_a_dive_into_water_is_the_one_small_steps_give(elements):
     assert thrown is None or thrown[:, 0].max() > 50.0
     # As they are in the mean over the step, they slow it as steps a tenth as long say they do.
     coarse, fine = dive(elements=elements), dive(timestep=2e-4, aerodynamics_dt=2e-4, elements=elements)
-    assert fine[0, 0] > 12.0 and fine[-1, 0] < 4.0 and fine[-1, 1] < 10.3  # in the water, and slowed
+    assert fine[0, 0] > 11.0 and fine[-1, 0] < 4.0 and fine[-1, 1] < 10.3  # in the water, and slowed
     np.testing.assert_allclose(coarse[:, 0], fine[:, 0], rtol=0.03)
     np.testing.assert_allclose(coarse[:, 1], fine[:, 1], atol=0.02)
 

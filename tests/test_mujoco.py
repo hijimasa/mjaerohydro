@@ -92,6 +92,7 @@ def test_a_drifting_box_goes_with_the_current():
     np.testing.assert_allclose(data.qvel[:2], [0.5, -0.2], atol=2e-3)
 
 
+CAMBER = 0.5 * 3.141592653589793 * 4.0 / 57.29577951308232  # the camber's moment, nose down: pi/2 times the angle of no lift
 WING = dict(body="base_link", chord=0.6, span=1.8, zero_lift_aoa=-4.0, stall_angle_high_air=20.0, stall_angle_low_air=-20.0,
             stall_angle_high_water=16.0, stall_angle_low_water=-16.0, skin_friction_air=0.015, skin_friction_water=0.0075)
 WING_MODEL = '''<mujoco><option timestep="0.002" gravity="0 0 0"/><worldbody><body name="base_link" pos="0 0 %g"><freejoint/>
@@ -108,7 +109,7 @@ def test_a_wing_in_a_head_wind():
         fluids.apply(data)
         data.time += model.opt.timestep
     np.testing.assert_allclose(data.xfrc_applied[1, :3], [-6.7162, 0.0, 60.004], atol=2e-3)
-    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [0.0, 264.6 * 0.6 * 0.018238, 0.0], atol=2e-3)
+    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [0.0, 264.6 * 0.6 * (0.018238 + CAMBER), 0.0], atol=2e-3)
 
 
 def test_a_wing_under_water_meets_the_current():
@@ -144,7 +145,7 @@ def test_a_surface_on_a_site():
     for _ in range(100):
         fluids.apply(data)
     np.testing.assert_allclose(data.xfrc_applied[1, :3], [-6.7162, 0.0, 60.004], atol=2e-3)
-    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [2.0 * 60.004, 264.6 * 0.6 * 0.018238, 2.0 * 6.7162], atol=5e-3)
+    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [2.0 * 60.004, 264.6 * 0.6 * (0.018238 + CAMBER), 2.0 * 6.7162], atol=5e-3)
 
 
 @pytest.mark.parametrize("kind, size, volume", [("box", "0.1 0.1 0.1", 0.008), ("sphere", "0.1", 4.0 / 3.0 * math.pi * 1e-3),
