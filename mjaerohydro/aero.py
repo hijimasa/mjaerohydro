@@ -128,6 +128,20 @@ def uneven_share(span, chord, lift_slope, wing_slope, elements=60):
     return min(max(line / strips, 0.0), 1.0)
 
 
+def span_loading(span, chord, lift_slope, elements=60):
+    """How the lift of a wing in level flight is spread along its span, at SPAN_PLACES, as
+    the lifting line has it: more in the middle, less towards the tips (1.14 to 0.74 of the
+    mean at an aspect ratio of 5.3). The six sum to 1 with SPAN_SHARES."""
+    places, shares = np.array(SPAN_PLACES), np.array(SPAN_SHARES)
+    if span <= 0.0 or chord <= 0.0:
+        return np.ones(len(places))
+    width = np.full(elements, span / elements)
+    y = (np.arange(elements) + 0.5) * span / elements - 0.5 * span
+    _, solve = lifting_line(y, width, np.full(elements, chord), lift_slope)
+    at = np.interp(places * span, y, solve @ np.ones(elements))
+    return at / float(np.sum(at * shares))
+
+
 class AeroSurfaces:
     """The surfaces of one robot in num_envs environments: AeroSurface and what
     AerodynamicsController does around it (SurfaceDriver in the C++).
@@ -148,8 +162,15 @@ class AeroSurfaces:
         self.chord, self.span = per(lambda s: s.chord), per(lambda s: s.span)
         self.ar = per(lambda s: s.effective_aspect_ratio())
         self.lift_slope = per(lambda s: s.lift_slope)
+        # A wing in one piece: how its lift is spread along the span, and how much of a
+        # difference along the span it feels - with that spread, for the wing to be held
+        # against rolling as the lifting line holds it.
+        loading = np.array([span_loading(s.span, s.chord, s.lift_slope) for s in self.specs])
+        even = float(np.sum(np.array(SPAN_SHARES) * np.array(SPAN_PLACES) ** 2))
+        self.loading = xp.array(loading)
         self.uneven = per(lambda s: uneven_share(s.span, s.chord, s.lift_slope, s.lift_slope * s.effective_aspect_ratio() / (
-            s.effective_aspect_ratio() + 2.0 * (s.effective_aspect_ratio() + 4.0) / (s.effective_aspect_ratio() + 2.0))))
+            s.effective_aspect_ratio() + 2.0 * (s.effective_aspect_ratio() + 4.0) / (s.effective_aspect_ratio() + 2.0)))) * xp.array(
+            even / np.sum(np.array(SPAN_SHARES) * loading * np.array(SPAN_PLACES) ** 2, -1))
         self.zero_lift = per(lambda s: s.zero_lift_aoa * DEG)
         self.stall_high_air, self.stall_low_air = per(lambda s: s.stall_angle_high_air * DEG), per(lambda s: s.stall_angle_low_air * DEG)
         self.stall_high_water, self.stall_low_water = per(lambda s: s.stall_angle_high_water * DEG), per(lambda s: s.stall_angle_low_water * DEG)
@@ -422,7 +443,8 @@ class AeroSurfaces:
         and where it is. A surface that does not turn has the forces of its middle.
 
         Below the stall the wing's own downwash evens out part of such a difference along the
-        span (uneven_share); with the flow off there is none, and each place has its own flow.
+        span (uneven_share): of the lift, which goes with the speed times the angle from the
+        line of no lift. With the flow off there is none, and each place has its own flow.
         """
         xp = self.xp
         f3 = lambda x: x[:, :, None, :]  # (B, S, 3) -> (B, S, 1, 3)
@@ -437,8 +459,12 @@ class AeroSurfaces:
             rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left: nose down
             stalled = self._coefficients(xp.atan2(ly - 0.25 * chord * rate, -lz), d["slope"][..., None], d, False, extra=(1,))[3]
             share = self.uneven[..., None] + (1.0 - self.uneven[..., None]) * stalled
-            middle = xp.sum(fluid * up, -1)[..., None]
-            ly = middle + (ly - middle) * share
+            # What is evened out is what the lift goes with: the flow across the line of no
+            # lift, speed times the angle from that line. So also the difference of the speed
+            # along the span of a wing that turns about its normal, as far as it lifts.
+            lean = (xp.sin(d["zero"]) / xp.cos(d["zero"]))[..., None]
+            middle = xp.sum(fluid * up, -1)[..., None] + xp.sum(fluid * forward, -1)[..., None] * lean
+            ly = middle + (ly + lz * lean - middle) * share - lz * lean
             ly = ly + (self._met_while_pitching(origin_y, lz, rate, chord, d, d["slope"][..., None], False, (1,)) - origin_y)
         speed2 = ly * ly + lz * lz
         active = (speed2 >= 0.0001) & ~self.blade[..., None]
@@ -447,7 +473,9 @@ class AeroSurfaces:
         cl, cd, cm, flow_off = self._coefficients(aoa, d["slope"][..., None], d, False, extra=(1,))
         cl = xp.clip(cl, -MAX_CL, MAX_CL)
         cd = xp.clip(cd, 0.0, MAX_CD)
-        area = (self.chord * self.span)[..., None] * xp.array(SPAN_SHARES)
+        # With the flow on, the lift is spread along the span as the lifting line spreads it:
+        # less towards the tips. With the flow off, each place has what it meets.
+        area = (self.chord * self.span)[..., None] * xp.array(SPAN_SHARES) * (self.loading + (1.0 - self.loading) * flow_off)
         q = 0.5 * self.density[..., None] * speed2 * area
         drag_dir = f3(up) * (ly / speed)[..., None] + f3(forward) * (lz / speed)[..., None]
         # The lift square to the flow (across the span), on the side of the surface's normal.

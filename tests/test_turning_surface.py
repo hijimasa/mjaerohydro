@@ -5,7 +5,7 @@ import math
 import numpy as np
 
 from mjaerohydro import AIR, PRANDTL, Surface
-from mjaerohydro.aero import AeroSurfaces, uneven_share
+from mjaerohydro.aero import SPAN_SHARES, AeroSurfaces, span_loading, uneven_share
 
 CHORD, SPAN, SPEED, DENSITY = 0.3, 1.6, 12.0, 1.225
 AR = SPAN / CHORD
@@ -55,13 +55,28 @@ def test_a_plate_spinning_about_its_chord_in_still_air_meets_the_drag_of_each_pl
 
 
 def test_a_wing_turning_about_its_normal_lifts_more_on_the_side_that_goes_faster():
-    # Turning about the normal, the one half goes faster through the air than the other: its
-    # lift is more by 2 U w y of U^2, which rolls the wing with 0.5 rho c cl 2 U w b^3 / 12.
-    rate, zero = 0.5, -3.0
-    cl = WING_SLOPE * math.radians(3.0)
-    _, torque = wrench([-SPEED, 0.0, 0.0], [0.0, 0.0, rate], zero_lift_aoa=zero)
-    assert abs(abs(torque[0]) / (0.5 * DENSITY * CHORD * cl * 2.0 * SPEED * rate * SPAN ** 3 / 12.0) - 1.0) < 0.01
-    assert torque[0] < 0.0 and torque[2] < 0.0  # rolled towards the slow side, and held against the turning
+    # Turning about the normal, the one half goes faster through the air than the other and
+    # lifts more, which rolls the wing. Strips that know nothing of each other would roll it
+    # with 0.5 rho c cl 2 U w b^3 / 12; the lifting line with less - the lift is less towards
+    # the tips, and what one half lifts more the other evens out in part - and so does the
+    # wing in one piece.
+    rate = 0.5
+    for zero, pitch in ((-3.0, 0.0), (0.0, 4.0), (-3.0, 3.0)):  # lifting by its camber, by its angle, by both
+        flow = [-SPEED * math.cos(math.radians(pitch)), 0.0, SPEED * math.sin(math.radians(pitch))]
+        strips = 0.5 * DENSITY * CHORD * WING_SLOPE * math.radians(pitch - zero) * 2.0 * SPEED * rate * SPAN ** 3 / 12.0
+        _, torque = wrench(flow, [0.0, 0.0, rate], zero_lift_aoa=zero)
+        _, line = wrench(flow, [0.0, 0.0, rate], zero_lift_aoa=zero, num_elements=48, induced_velocity_model=PRANDTL)
+        assert abs(torque[0] / line[0] - 1.0) < 0.02
+        assert 0.4 < -torque[0] / strips < 0.8
+        assert torque[0] < 0.0 and torque[2] < 0.0  # rolled towards the slow side, and held against the turning
+
+
+def test_the_lift_is_spread_along_the_span_as_the_lifting_line_spreads_it():
+    loading = span_loading(SPAN, CHORD, 2.0 * math.pi)
+    np.testing.assert_allclose(loading, [0.736, 1.076, 1.142] * 2, atol=0.002)  # from the tip to the middle, each half
+    assert abs(float(np.sum(loading * np.array(SPAN_SHARES))) - 1.0) < 1e-12  # the wing's lift is what it was
+    long = span_loading(200.0 * CHORD, CHORD, 2.0 * math.pi)
+    assert long.min() > 0.93  # (a long wing: nearly even)
 
 
 def test_the_share_of_the_unevenness_goes_to_all_of_it_for_a_long_wing():

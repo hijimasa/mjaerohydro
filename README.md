@@ -210,7 +210,10 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 - A wing in one piece that turns has at each place along its span the flow it meets there (six
   places): rolling it is held as the lifting line holds a wing (1.12 N m against 1.13 for 24
   elements, 0.3 m x 1.6 m at 12 m/s and 0.5 rad/s), spinning in still air by the drag of each
-  place.
+  place. Turning about its normal, the half that goes faster lifts more and the wing rolls, again
+  as on the lifting line (within 2 %): the lift is spread along the span as the lifting line
+  spreads it, less towards the tips, and of a difference between the halves only the share is
+  felt that their downwash leaves.
 - A wing that turns about its span (pitching), in one piece or in elements, is held as thin
   aerofoil theory says while the flow is on: its lift is that of the flow at three quarters of the
   chord, and the air it turns pushes with rho pi (c/2)^2 U times the rate there (about the quarter
