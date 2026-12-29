@@ -46,13 +46,11 @@ def run(model, fluids, seconds, z=0.0, push=None):
 
 
 @pytest.mark.parametrize("hydro, balance", [
-    # A 4 kg cube of twice the water's density: its weight less its buoyancy is 19.62 N, the
-    # drag of its form is 1/2 1000 1.05 0.04 v2 = 21 v2 (a face of 0.04 m2 on), and the water's
-    # resistance adds suction on 8 faces of 0.01 m2.
+    # A 4 kg cube of twice the water's density: its weight less its buoyancy is 19.62 N, and
+    # the water's pressure on the face it goes on is 1/2 1000 1.05 0.04 v2 = 21 v2. (The
+    # water's resistance adds nothing: no friction on a face met square.)
     (None, lambda v: 19.62 - 21 * v * v),
-    (Hydro(), lambda v: 19.62 - 21 * v * v - 8 * (10 * v + 10 * v * v) * 0.01),
-    (Hydro(c_sd1=2.0, c_sd2=40.0), lambda v: 19.62 - 21 * v * v - 8 * (2 * v + 40 * v * v) * 0.01),
-    (Hydro(enable_pressure_drag=False), lambda v: 19.62 - 21 * v * v),
+    (Hydro(), lambda v: 19.62 - 21 * v * v),
 ])
 def test_a_heavy_cube_sinks_at_the_speed_the_forces_balance_at(hydro, balance):
     model = box()
@@ -60,10 +58,10 @@ def test_a_heavy_cube_sinks_at_the_speed_the_forces_balance_at(hydro, balance):
     assert abs(data.qvel[2] + solve(balance)) < 2e-3
 
 
-def test_a_light_cube_rises_against_the_pressure():
+def test_a_light_cube_rises_against_the_pressure_on_its_top():
     model = box()
     data = run(model, afloat(model, 0.5, Hydro()), 6.0, z=-40.0)
-    assert abs(data.qvel[2] - solve(lambda v: 39.24 - 21 * v * v - 8 * (10 * v + 10 * v * v) * 0.01)) < 2e-3
+    assert abs(data.qvel[2] - solve(lambda v: 39.24 - 21 * v * v)) < 2e-3
 
 
 @pytest.mark.parametrize("hydro", [None, Hydro()])
@@ -90,14 +88,14 @@ def test_a_box_of_half_the_waters_density_floats_half_under():
 
 def test_a_drifting_box_goes_with_the_current():
     model = box("0.4 0.2 0.1")
-    # Half under, it shows the current (5, -2) / 5.39 half of 0.02 and 0.04 m2: the drag is
-    # k u2 against what it is behind by, u, which falls as 1 / (1 / u0 + k t / m).
+    # Half under, it shows the current half of 0.02 m2 along x and half of 0.04 m2 along y:
+    # along each the drag is k u2 against what it is behind by, u, which falls as
+    # 1 / (1 / u0 + k t / m).
     data = run(model, afloat(model, 0.5, current=(0.5, -0.2, 0.0)), 30.0)
-    k = 0.5 * 1000 * 1.05 * 0.5 * (0.02 * 5 + 0.04 * 2) / math.sqrt(29)
-    behind = 1 / (1 / math.sqrt(0.29) + k * 30.0 / 4)
+    behind = [1 / (1 / u0 + 0.5 * 1000 * 1.05 * 0.5 * area * 30.0 / 4) for u0, area in ((0.5, 0.02), (0.2, 0.04))]
     # (To 2e-3: the drag is on the half that is under, which heels it a little.)
-    np.testing.assert_allclose(data.qvel[:2], np.array([0.5, -0.2]) * (1 - behind / math.sqrt(0.29)), atol=2e-3)
-    assert behind < 0.03
+    np.testing.assert_allclose(data.qvel[:2], [0.5 - behind[0], -0.2 + behind[1]], atol=2e-3)
+    assert max(behind) < 0.03
 
 
 CAMBER = 0.5 * 3.141592653589793 * 4.0 / 57.29577951308232  # the camber's moment, nose down: pi/2 times the angle of no lift
@@ -172,7 +170,7 @@ def test_a_geom_all_under_water_is_pushed_up_by_the_water_it_displaces(kind, siz
 def test_a_float_named_by_its_body():
     model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -2.0, 4, "0.03 0.03 0.03", "box", "0.1 0.1 0.1"))
     data = run(model, MujocoFluids(model, floats=[Float(body="craft", density=2.0, hydrodynamic=True)], water=LEVEL), 8.0, z=-2.0)
-    assert abs(data.qvel[2] + solve(lambda v: 19.62 - 21 * v * v - 8 * (10 * v + 10 * v * v) * 0.01)) < 2e-3
+    assert abs(data.qvel[2] + solve(lambda v: 19.62 - 21 * v * v)) < 2e-3
 
 
 def test_what_cannot_be_found_is_left_out_with_a_note():

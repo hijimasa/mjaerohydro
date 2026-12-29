@@ -1,5 +1,5 @@
-"""The drag of a floating shape's form in the water, 1/2 rho cd A |u| u on the area it shows its
-motion, against numbers worked out by hand."""
+"""The water's pressure on a floating shape that moves through it, 1/2 rho cd A |u_n| u_n on each
+pair of faces by what of the motion is square to them, against numbers worked out by hand."""
 import math
 
 import numpy as np
@@ -74,25 +74,53 @@ def test_a_body_left_to_itself_slows_as_the_square_of_its_speed():
     # Neither floating nor sinking, at 2 m/s: v = v0 / (1 + k v0 t / m), k = 21.
     data = run(body(), 1.0, 2.0, qvel=[2.0, 0, 0, 0, 0, 0])
     assert abs(data.qvel[0] - 2.0 / (1 + 21 * 2.0 * 2.0 / 4)) < 1e-9
-    # Going aslant, a box 0.4 x 0.2 x 0.1 shows of each face what is across the motion.
+    # Going aslant, a box 0.4 x 0.2 x 0.1 is held along each axis by the faces square to it:
+    # more across (0.04 m2) than along (0.02 m2), so it turns towards its length.
     data = run(body('type="box" size="0.2 0.1 0.05"'), 1.0, 2.0, qvel=[1.0, 1.0, 0, 0, 0, 0])
-    k = 0.5 * 1000 * 1.05 * (0.02 + 0.04) / math.sqrt(2)
-    np.testing.assert_allclose(data.qvel[:3], np.array([1.0, 1.0, 0.0]) / (1 + k * math.sqrt(2) * 2.0 / 4), atol=1e-9)
+    np.testing.assert_allclose(data.qvel[:3], [1 / (1 + 10.5 * 2.0 / 4), 1 / (1 + 21 * 2.0 / 4), 0.0], atol=1e-9)
+
+
+def test_a_cube_going_edge_on_is_held_less_than_face_on():
+    # Measured: 1.05 face on, 0.80 edge on (on a face's area). Here 1.05 / sqrt 2 = 0.74.
+    model = body(dt=1e-6)
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2], data.qvel[:2] = -5.0, [1.0, 1.0]
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    cd = np.linalg.norm(data.xfrc_applied[1][:2]) / (0.5 * 1000 * 0.04 * 2.0)
+    assert abs(cd - 1.05 / math.sqrt(2)) < 1e-4 and abs(cd - 0.80) < 0.08
+
+
+def test_a_tilted_bottom_lifts():
+    # A slab 0.4 x 0.4 x 0.05, neither floating nor sinking, its nose 10 degrees up, at 2 m/s
+    # along x: its bottom meets 2 sin 10 of that, 1/2 1000 1.05 0.16 (2 sin 10)2 = 10.1 N along
+    # its normal, which lifts it and holds it back; its ends meet 2 cos 10.
+    model = body('type="box" size="0.2 0.2 0.025"', dt=1e-6)
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0)], water=LEVEL)
+    data = mujoco.MjData(model)
+    tilt = math.radians(10.0)
+    data.qpos[2], data.qvel[0] = -5.0, 2.0
+    data.qpos[3:7] = [math.cos(tilt / 2), 0.0, -math.sin(tilt / 2), 0.0]  # about y, nose (x) up
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    bottom = 0.5 * 1000 * 1.05 * 0.16 * (2.0 * math.sin(tilt)) ** 2
+    ends = 0.5 * 1000 * 1.05 * 0.02 * (2.0 * math.cos(tilt)) ** 2
+    lifted = data.xfrc_applied[1][:3] - [0.0, 0.0, 4 * 9.81]  # less the buoyancy
+    np.testing.assert_allclose(lifted, [-bottom * math.sin(tilt) - ends * math.cos(tilt), 0.0,
+                                                           bottom * math.cos(tilt) - ends * math.sin(tilt)], atol=1e-3)
+    assert lifted[2] > 2.5
 
 
 def test_a_spinning_cube_is_stopped_by_the_drag_of_its_faces():
-    # About z at 5 rad/s. The cube's parts are taken at s / (2 sqrt 3) from the middle along
-    # each axis (r = s / sqrt 6 from the axis), moving aslant to two faces:
-    # torque = 1/2 rho cd (2 s2 / sqrt 2) w2 r3, and w = w0 / (1 + c w0 t / I).
+    # About z at 5 rad/s. A slice of the cube at y goes along x at w y and is held with
+    # 1/2 rho cd s dy (w y)2, at the arm y: summed over the cube 1/2 rho cd s w2 s4 / 32, and
+    # as much from the slices at x that go along y. So w = w0 / (1 + c w0 t / I).
     s, w0, inertia = 0.2, 5.0, 0.03
-    c = 0.5 * 1000 * 1.05 * math.sqrt(2) * s * s * (s / math.sqrt(6)) ** 3
+    c = 2 * 0.5 * 1000 * 1.05 * s * s ** 4 / 32
     data = run(body(), 1.0, 2.0, qvel=[0, 0, 0, 0, 0, w0])
     assert abs(data.qvel[5] - w0 / (1 + c * w0 * 2.0 / inertia)) < 1e-6
     assert np.abs(data.qvel[:5]).max() < 1e-9
-    # Each face's strips against the water as they meet it, summed along the face, hold with
-    # 4 x 1/2 rho cd s w2 s4 / 32: the parts give three quarters of that.
-    strips = 4 * 0.5 * 1000 * 1.05 * s * s ** 4 / 32
-    assert 0.7 < c / strips < 0.85
 
 
 def test_a_light_body_thrown_into_the_water_comes_to_rest():
@@ -104,7 +132,7 @@ def test_a_light_body_thrown_into_the_water_comes_to_rest():
 
 def test_what_is_out_of_the_water_is_not_held():
     # Half under (its middle at the level), 0.5 m/s along x: half of the face, 2.625 N, at
-    # the half that is under - s / (2 sqrt 3) below the middle, which heels it.
+    # the half that is under - s / (2 cbrt 4) below the middle, which heels it.
     model = body(dt=1e-5)
     fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL)
     data = mujoco.MjData(model)
@@ -112,7 +140,7 @@ def test_what_is_out_of_the_water_is_not_held():
     mujoco.mj_forward(model, data)
     fluids.apply(data)
     drag = 0.5 * 21 * 0.25
-    np.testing.assert_allclose(data.xfrc_applied[1][[0, 1, 4]], [-drag, 0.0, drag * 0.2 / (2 * math.sqrt(3))], atol=1e-4)
+    np.testing.assert_allclose(data.xfrc_applied[1][[0, 1, 4]], [-drag, 0.0, drag * 0.2 / (2 * 4 ** (1 / 3))], atol=1e-4)
     # Above the water: nothing.
     model = body()
     model.opt.gravity[:] = 0.0

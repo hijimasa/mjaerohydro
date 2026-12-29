@@ -11,7 +11,7 @@ for many environments at once.
   added mass). In air, in water, or by where the water's surface is.
 - **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
   water; level water or waves; wind and current.
-- **The water's resistance**: friction (ITTC 1957), pressure and suction drag, slamming, and the
+- **The water's resistance**: the pressure on the faces of what moves through it, friction (ITTC 1957), slamming, and the
   air on what is above the water.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
   on a CPU or a GPU.
@@ -115,15 +115,17 @@ cylinder or a mesh. It displaces, all under water:
 | `FROM_GEOMETRY` | the geom's own volume |
 | `EXPLICIT` | `explicit_volume` [m3] |
 
-The body is the one the geom is on, with the bodies fixed to it. In the water it meets the drag of
-its form, 1/2 rho cd A |u| u on the area A the shape shows its motion u through the water, taken
-at eight parts of the shape as far as each is under (so turning is held as well, and what is out
-of the water is not). cd is 1.05 for a box, 0.47 for a sphere, 0.82 and 1.17 for a cylinder end on
-and side on, 1 for a mesh; `drag_coefficient=` gives one's own (a streamlined hull: 0.1 or less).
-`hydrodynamic=True` adds the water's resistance, with `hydro=Hydro(...)` for its
-coefficients (`c_pd1`, `c_pd2`, `f_p` for pressure drag, `c_sd1`, `c_sd2`, `f_s` for suction,
-`slamming_power`, `max_acceleration`, `slamming_multiplier`, `air_resistance_coefficient`, and
-`enable_viscous_resistance` / `_pressure_drag` / `_slamming_force` / `_air_resistance`).
+The body is the one the geom is on, with the bodies fixed to it. In the water it meets the water's
+pressure on its faces: 1/2 rho cd A |u_n| u_n on each pair of faces of area A, against what of the
+motion through the water is square to them (u_n) and along their normal - a box and a mesh along
+their three axes, a cylinder along its axis and across it, a sphere against the motion. It is taken
+at eight parts of the shape as far as each is under, so turning is held as well, what is out of the
+water is not, and a bottom that is tilted to the motion lifts. cd is 1.05 for a box, 0.47 for a
+sphere, 0.82 and 1.17 for a cylinder end on and side on, 1 for a mesh; `drag_coefficient=` gives
+one's own (a streamlined hull: 0.1 or less). `hydrodynamic=True` adds the friction of the water
+(ITTC 1957), slamming and the air's resistance, with `hydro=Hydro(...)` for `slamming_power`,
+`max_acceleration`, `slamming_multiplier`, `air_resistance_coefficient`, and
+`enable_viscous_resistance` / `_slamming_force` / `_air_resistance`.
 
 ### `Water`, wind and current
 
@@ -186,11 +188,14 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 
 ## Good to know
 
-- What floats is slowed by the drag of its form only. A body bobbing on the water comes to rest
-  slowly (a cube dropped from 0.3 m still moves 2 cm after 10 s and 2 mm after 30 s): the waves it
-  would make, which take most of that motion away, are not modelled, nor is the water a hull
-  takes along. The pressure and suction of `hydrodynamic=True` are empirical still.
-- The drag of the form is that of the motion at the step's end (under it and all else that acts),
+- What floats is slowed by the water's pressure on its faces only. A body bobbing on the water
+  comes to rest slowly (a cube dropped from 0.3 m still moves 2 cm after 10 s and 4 mm after
+  30 s): the waves it would make, which take most of that motion away, are not modelled, nor is
+  the water a hull takes along. The slamming of `hydrodynamic=True` is empirical still.
+- The pressure on a face goes with the square of what meets it square: a cube edge on has a drag
+  coefficient of 0.74 (measured: 0.80), and a flat bottom at a small angle to its motion is lifted
+  less than a planing hull is (whose lift goes with the angle itself).
+- The water's pressure is that of the motion at the step's end (under it and all else that acts),
   so a body much lighter than the water it moves is stopped within a step and not thrown back.
 - One environment costs about as much as a thousand. Working out the forces of four surfaces (one
   of them in six elements) takes 9 ms for one robot with numpy, 1.3 s for 4096 environments (0.5 s
