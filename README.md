@@ -24,7 +24,7 @@ to `xfrc_applied`.
 | Wings | Water |
 |---|---|
 | ![A glider beside the same body without wings](docs/aero.gif) | ![Shapes of different densities dropped into water](docs/hydro.gif) |
-| Thrown level at 12 m/s from 30 m: with wings (white) it glides 96 m in 7 s and is still 20 m up; without (red) it is on the ground after 3 s. [examples/glider.py](examples/glider.py) | Densities of 0.3, 0.6, 0.9 and 2 of the water's: the lighter, the higher it floats, the last sinks; a current of 0.15 m/s carries the floating ones along. [examples/floating.py](examples/floating.py) |
+| Thrown level at 12 m/s from 30 m: with wings (white) it glides 81 m in 7 s and is still 23 m up; without (red) it is on the ground after 3 s. [examples/glider.py](examples/glider.py) | Densities of 0.3, 0.6, 0.9 and 2 of the water's: the lighter, the higher it floats, the last sinks; a current of 0.15 m/s carries the floating ones along. [examples/floating.py](examples/floating.py) |
 
 ## Status
 
@@ -216,6 +216,10 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   of the chord the pi/8 rho U c^3 rate of the books). With the flow off, each place along the chord
   is pushed by the flow across it: a plate spinning in still air is held with rho cd rate^2 c^4 / 64
   a metre of span about its middle.
+- The lift of a wing in elements is at the quarter of the chord (the site) while the flow is on,
+  with the section's own moment there: of the camber, pi/2 times `zero_lift_aoa` (in radians; -0.057
+  for -2.08 degrees, where a NACA 2412 has -0.053), and of the flap as thin aerofoil theory has it.
+  A wing in one piece is Khan and Nahon's plate, whose lift is 0.075 of the chord behind that.
 - The lifting line is for wings of an aspect ratio of 3 or more. The sections stall at their own
   angle in the downwash, so a wing in elements stalls a few degrees later than one in one piece.
 - The added mass (`enable_unsteady_effects`, wings in elements) is a thin plate's: the fluid of a

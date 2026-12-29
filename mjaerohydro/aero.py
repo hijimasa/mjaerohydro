@@ -289,7 +289,15 @@ class AeroSurfaces:
         zero = self.zero_lift - delta / safe
         high = zero + (cls * (stall_high - self.zero_lift) + delta * fraction) / safe
         low = zero + (cls * (stall_low - self.zero_lift) + delta * fraction) / safe
+        # A thin aerofoil's lift is at the quarter of its chord, and with it comes a moment
+        # that does not change with the angle: of the camber, which is known here by the angle
+        # of no lift alone (pi/2 times it, as for a camber line that is a parabola: -0.057 for
+        # -2.08 degrees, where a NACA 2412 has -0.053), and of the flap (thin aerofoil theory's
+        # -1/2 sin(theta) (1 - cos(theta)) a radian, less by what the flap does less than the
+        # theory says, as for its lift).
+        moment = 0.5 * math.pi * self.zero_lift - 0.5 * xp.sin(theta) * (1.0 - xp.cos(theta)) * correction * flap
         return {
+            "moment": moment + xp.zeros((self.num_envs, self.S)),
             "slope": cls,
             "zero": xp.where(flat, self.zero_lift + cls * 0.0, zero),
             "high": xp.where(flat, stall_high, high),
@@ -320,7 +328,7 @@ class AeroSurfaces:
         lift = slope * (aoa - zero)
         if skip_induced_drag:
             off = xp.abs(aoa - zero)
-            low_c = (lift, friction + 0.01 * off * off, -lift * 0.25)
+            low_c = (lift, friction + 0.01 * off * off, up(d["moment"]) + lift * 0.0)
         else:
             induced = xp.where(ar > 0.01, lift / (math.pi * ar), 0.0)
             eff = aoa - zero - induced

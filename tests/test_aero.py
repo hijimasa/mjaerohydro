@@ -20,7 +20,11 @@ def test_coefficients_below_the_stall(backend):
     cl, cd, cm = (float(backend.to_numpy(c)[0, 0]) for c in surfaces.coefficients(0.0))
     assert abs(cl - 0.226772) < 1e-6 and abs(cd - 0.025383) < 1e-6 and abs(cm + 0.018238) < 1e-6
     cl, cd, cm = (float(backend.to_numpy(c)[0, 0]) for c in surfaces.coefficients(np.radians(5.0), True))
-    assert abs(cl - 0.510238) < 1e-6 and abs(cd - (0.015 + 0.01 * np.radians(9.0) ** 2)) < 1e-9 and abs(cm + 0.510238 / 4) < 1e-6
+    assert abs(cl - 0.510238) < 1e-6 and abs(cd - (0.015 + 0.01 * np.radians(9.0) ** 2)) < 1e-9
+    # A section's lift is at the quarter of the chord; its moment there is the camber's, pi/2 times the angle of no lift.
+    assert abs(cm - 0.5 * np.pi * np.radians(-4.0)) < 1e-9
+    again = float(backend.to_numpy(surfaces.coefficients(np.radians(-2.0), True)[2])[0, 0])
+    assert abs(again - cm) < 1e-12  # whatever the angle
 
 
 def test_a_wing_in_a_head_wind(backend):
@@ -35,7 +39,7 @@ def test_blade_elements_carry_the_same_lift(backend):
     surfaces = AeroSurfaces([dataclasses.replace(WING, num_elements=8, induced_velocity_model=NONE)], backend=backend)
     force, torque = (backend.to_numpy(x)[0, 0] for x in surfaces.calculate(*level(backend, [-20.0, 0.0, 0.0]), 0.02))
     np.testing.assert_allclose(force, [-3.982, 0.0, 60.004], atol=1e-3)
-    np.testing.assert_allclose(torque, [0.0, 9.001, 0.0], atol=1e-3)
+    np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * 0.5 * np.pi * np.radians(4.0), 0.0], atol=1e-3)  # the camber's, nose down
 
 
 def test_many_environments_at_once(backend):

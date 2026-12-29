@@ -33,9 +33,10 @@ def test_a_wing_pitching_in_flight_has_the_lift_of_the_flow_at_three_quarters_of
     pushed = DENSITY * math.pi * CHORD ** 2 / 4.0 * SPAN * rate * SPEED
     force, torque = wrench([-SPEED, 0.0, 0.0], [0.0, rate, 0.0], **KINDS[kind])
     assert abs(force[2] / -(lift + pushed) - 1.0) < 0.01
-    # About the quarter of the chord that push alone is the pi/8 rho U c^3 rate of the books;
-    # the lift, behind the quarter of the chord in these models, adds to it.
-    assert torque[1] < -math.pi / 8.0 * DENSITY * SPEED * CHORD ** 3 * rate * SPAN
+    # About the quarter of the chord that push alone is the pi/8 rho U c^3 rate of the books.
+    # A section's lift is at that quarter; the plate's, in one piece, a little behind, and adds.
+    book = -math.pi / 8.0 * DENSITY * SPEED * CHORD ** 3 * rate * SPAN
+    assert abs(torque[1] / book - 1.0) < 0.01 if kind == "elements" else torque[1] < book
     up, back = wrench([-SPEED, 0.0, 0.0], [0.0, -rate, 0.0], **KINDS[kind])
     np.testing.assert_allclose([up[2], back[1]], [-force[2], -torque[1]], rtol=1e-9)  # nose up: the other way
 
