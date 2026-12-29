@@ -331,6 +331,10 @@ class RobotFluids:
         torque = xp.sum(xp.cross(points - own[:, :, None, :], forces), 2)
         arm = com - own
         turning, moving = self._velocity(state, self.float_body, com)
+        # (What else acts on the body, as far as it is known here: its weight and the buoyancy.)
+        lifted = torque - xp.cross(arm, force)
+        known = xp.stack([force[..., 0], force[..., 1], force[..., 2] - lay.gravity * (mass + xp.zeros((B, L))),
+                          lifted[..., 0], lifted[..., 1], lifted[..., 2]], -1)
         # The water's resistance, every hydrodynamics_dt, held between.
         every = max(1, int(round(s.hydrodynamics_dt / lay.timestep)))
         if self.steps % every == 0 and bool(floats.hydrodynamic.any()):
@@ -341,7 +345,7 @@ class RobotFluids:
         wet = floats.hydrodynamic[..., None]
         force = force + xp.where(wet, self._resistance["force"], 0.0)
         torque = torque + xp.where(wet, self._resistance["torque"] + xp.cross(arm, self._resistance["force"]), 0.0)
-        # The drag of the shape's form, for what of it is under water.
+        # The water's pressure on the shape's faces and the water it takes along.
         rot = state["ximat"][:, self.float_group].reshape((B, L, G, 3, 3))
         turned = xp.stack([rot[..., 0, :], rot[..., 1, :], rot[..., 2, :]], -1)
         r = where - com[:, :, None, :]
@@ -349,7 +353,7 @@ class RobotFluids:
         inertia = xp.sum((rot * self.float_group_inertia[..., None, :]) @ turned
                          + self.float_group_mass[..., None, None] * (xp.sum(r * r, -1)[..., None, None] * eye - r[..., :, None] * r[..., None, :]), 2)
         drag, turn = floats.form_drag(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
-                                      1000.0 * s.water_density, self.current)
+                                      1000.0 * s.water_density, self.current, known)
         force = force + drag
         torque = torque + xp.cross(arm, drag) + turn
         live = (inside & (mass > 0.0))[..., None]

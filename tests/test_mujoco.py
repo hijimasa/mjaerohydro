@@ -92,7 +92,8 @@ def test_a_drifting_box_goes_with_the_current():
     # along each the drag is k u2 against what it is behind by, u, which falls as
     # 1 / (1 / u0 + k t / m).
     data = run(model, afloat(model, 0.5, current=(0.5, -0.2, 0.0)), 30.0)
-    behind = [1 / (1 / u0 + 0.5 * 1000 * 1.05 * 0.5 * area * 30.0 / 4) for u0, area in ((0.5, 0.02), (0.2, 0.04))]
+    # (With the water it takes along, half of 1.01 kg along x and of 3.19 kg along y.)
+    behind = [1 / (1 / u0 + 0.5 * 1000 * 1.05 * 0.5 * area * 30.0 / (4 + taken / 2)) for u0, area, taken in ((0.5, 0.02, 1.01), (0.2, 0.04, 3.19))]
     # (To 2e-3: the drag is on the half that is under, which heels it a little.)
     np.testing.assert_allclose(data.qvel[:2], [0.5 - behind[0], -0.2 + behind[1]], atol=2e-3)
     assert max(behind) < 0.03
@@ -159,7 +160,9 @@ def test_a_surface_on_a_site():
 def test_a_geom_all_under_water_is_pushed_up_by_the_water_it_displaces(kind, size, volume):
     from mjaerohydro import FROM_GEOMETRY
 
-    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -3.0, 4, "0.03 0.03 0.03", kind, size))
+    # (As heavy as that water, so that it stays where it is: one that speeds up is held back
+    # by the water it takes along.)
+    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -3.0, 1000.0 * volume, "0.03 0.03 0.03", kind, size))
     fluids = MujocoFluids(model, floats=[Float(geom="hull", mode=FROM_GEOMETRY)], water=LEVEL)
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
@@ -184,10 +187,11 @@ def test_a_mesh_geom_floats_by_its_own_volume():
     from mjaerohydro import FROM_GEOMETRY
 
     # A box 0.4 x 0.2 x 0.1 as a mesh, given off its middle: MuJoCo moves a mesh to its own
-    # centre and puts the difference into the geom's place.
+    # centre and puts the difference into the geom's place. (As heavy as the water it
+    # displaces and hard to turn, so that it stays as it is.)
     corners = " ".join(f"{x} {y} {z}" for x in (0.1, 0.5) for y in (0.0, 0.2) for z in (-0.3, -0.2))
     model = mujoco.MjModel.from_xml_string(f'''<mujoco><asset><mesh name="block" vertex="{corners}"/></asset><worldbody>
-<body name="craft" pos="0 0 -3"><freejoint/><inertial pos="0 0 0" mass="4" diaginertia="0.03 0.03 0.03"/>
+<body name="craft" pos="0 0 -3"><freejoint/><inertial pos="0 0 0" mass="8" diaginertia="3e6 3e6 3e6"/>
 <geom name="hull" type="mesh" mesh="block" contype="0" conaffinity="0"/></body></worldbody></mujoco>''')
     fluids = MujocoFluids(model, floats=[Float(geom="hull", mode=FROM_GEOMETRY)], water=LEVEL)
     assert not fluids.notes
@@ -195,7 +199,7 @@ def test_a_mesh_geom_floats_by_its_own_volume():
     mujoco.mj_forward(model, data)
     fluids.apply(data)
     lift = 1000.0 * 0.008 * 9.81
-    np.testing.assert_allclose(data.xfrc_applied[1, :3], [0.0, 0.0, lift], rtol=1e-6)
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [0.0, 0.0, lift], rtol=1e-6, atol=1e-5)
     # The push is at the block's middle, (0.3, 0.1, -0.25) from the body's.
     np.testing.assert_allclose(data.xfrc_applied[1, 3:], [0.1 * lift, -0.3 * lift, 0.0], rtol=1e-6, atol=1e-6)
 

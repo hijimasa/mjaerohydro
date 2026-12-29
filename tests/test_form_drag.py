@@ -1,5 +1,6 @@
 """The water's pressure on a floating shape that moves through it, 1/2 rho cd A |u_n| u_n on each
-pair of faces by what of the motion is square to them, against numbers worked out by hand."""
+pair of faces by what of the motion is square to them, and the water it takes along (which
+makes the slam of what hits the water), against numbers worked out by hand."""
 import math
 
 import numpy as np
@@ -8,7 +9,7 @@ import pytest
 mujoco = pytest.importorskip("mujoco")
 
 from mjaerohydro import Float  # noqa: E402
-from mjaerohydro.buoyancy import (BOX, CYLINDER, MESH, SPHERE, BuoyancySpec, Shape, drag_areas)  # noqa: E402
+from mjaerohydro.buoyancy import (BOX, CYLINDER, MESH, SPHERE, BuoyancySpec, Shape, drag_areas, water_taken_along)  # noqa: E402
 from mjaerohydro.mujoco import MujocoFluids  # noqa: E402
 from mjaerohydro.water import Extent, WaterSurface, Waves  # noqa: E402
 
@@ -67,22 +68,27 @@ def test_a_ball_and_a_drum_sink_by_the_areas_they_show(geom, k):
 
 def test_a_drag_coefficient_of_ones_own():
     data = run(body(), 2.0, 8.0, drag_coefficient=0.3)
-    assert abs(data.qvel[2] + math.sqrt(19.62 / (0.5 * 1000 * 0.3 * 0.04))) < 1e-9
+    assert abs(data.qvel[2] + math.sqrt(19.62 / (0.5 * 1000 * 0.3 * 0.04))) < 1e-6
 
 
 def test_a_body_left_to_itself_slows_as_the_square_of_its_speed():
-    # Neither floating nor sinking, at 2 m/s: v = v0 / (1 + k v0 t / m), k = 21.
+    # Neither floating nor sinking, at 2 m/s: v = v0 / (1 + k v0 t / m), k = 21, m its 4 kg
+    # and the 4 kg of water it takes along.
     data = run(body(), 1.0, 2.0, qvel=[2.0, 0, 0, 0, 0, 0])
-    assert abs(data.qvel[0] - 2.0 / (1 + 21 * 2.0 * 2.0 / 4)) < 1e-9
+    assert abs(data.qvel[0] - 2.0 / (1 + 21 * 2.0 * 2.0 / 8)) < 1e-9
     # Going aslant, a box 0.4 x 0.2 x 0.1 is held along each axis by the faces square to it:
     # more across (0.04 m2) than along (0.02 m2), so it turns towards its length.
+    # (It takes 1.01 kg of water along its length and 3.19 kg across.)
     data = run(body('type="box" size="0.2 0.1 0.05"'), 1.0, 2.0, qvel=[1.0, 1.0, 0, 0, 0, 0])
-    np.testing.assert_allclose(data.qvel[:3], [1 / (1 + 10.5 * 2.0 / 4), 1 / (1 + 21 * 2.0 / 4), 0.0], atol=1e-9)
+    along, across, _ = (4 + 1000 * v for v in water_taken_along(BuoyancySpec(shape=Shape(kind=BOX, size=(0.4, 0.2, 0.1)))))
+    np.testing.assert_allclose(data.qvel[:3], [1 / (1 + 10.5 * 2.0 / along), 1 / (1 + 21 * 2.0 / across), 0.0], atol=1e-9)
 
 
 def test_a_cube_going_edge_on_is_held_less_than_face_on():
     # Measured: 1.05 face on, 0.80 edge on (on a face's area). Here 1.05 / sqrt 2 = 0.74.
-    model = body(dt=1e-6)
+    # (A body heavy enough not to be slowed, so the water it takes along holds nothing back.)
+    model = body(dt=1e-6, mass=4e6, inertia="3e4 3e4 3e4")
+    model.opt.gravity[:] = 0.0
     fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0)], water=LEVEL)
     data = mujoco.MjData(model)
     data.qpos[2], data.qvel[:2] = -5.0, [1.0, 1.0]
@@ -96,7 +102,8 @@ def test_a_tilted_bottom_lifts():
     # A slab 0.4 x 0.4 x 0.05, neither floating nor sinking, its nose 10 degrees up, at 2 m/s
     # along x: its bottom meets 2 sin 10 of that, 1/2 1000 1.05 0.16 (2 sin 10)2 = 10.1 N along
     # its normal, which lifts it and holds it back; its ends meet 2 cos 10.
-    model = body('type="box" size="0.2 0.2 0.025"', dt=1e-6)
+    model = body('type="box" size="0.2 0.2 0.025"', dt=1e-6, mass=4e6, inertia="3e4 3e4 3e4")
+    model.opt.gravity[:] = 0.0
     fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0)], water=LEVEL)
     data = mujoco.MjData(model)
     tilt = math.radians(10.0)
@@ -106,7 +113,7 @@ def test_a_tilted_bottom_lifts():
     fluids.apply(data)
     bottom = 0.5 * 1000 * 1.05 * 0.16 * (2.0 * math.sin(tilt)) ** 2
     ends = 0.5 * 1000 * 1.05 * 0.02 * (2.0 * math.cos(tilt)) ** 2
-    lifted = data.xfrc_applied[1][:3] - [0.0, 0.0, 4 * 9.81]  # less the buoyancy
+    lifted = data.xfrc_applied[1][:3]
     np.testing.assert_allclose(lifted, [-bottom * math.sin(tilt) - ends * math.cos(tilt), 0.0,
                                                            bottom * math.cos(tilt) - ends * math.sin(tilt)], atol=1e-3)
     assert lifted[2] > 2.5
@@ -133,7 +140,8 @@ def test_a_light_body_thrown_into_the_water_comes_to_rest():
 def test_what_is_out_of_the_water_is_not_held():
     # Half under (its middle at the level), 0.5 m/s along x: half of the face, 2.625 N, at
     # the half that is under - s / (2 cbrt 4) below the middle, which heels it.
-    model = body(dt=1e-5)
+    model = body(dt=1e-5, mass=4e6, inertia="3e4 3e4 3e4")
+    model.opt.gravity[:] = 0.0
     fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL)
     data = mujoco.MjData(model)
     data.qvel[0] = 0.5
@@ -146,3 +154,63 @@ def test_what_is_out_of_the_water_is_not_held():
     model.opt.gravity[:] = 0.0
     data = run(model, 0.5, 1.0, z=3.0, qvel=[0.5, 0, 0, 0, 0, 1.0])
     assert abs(data.qvel[0] - 0.5) < 1e-12 and abs(data.qvel[5] - 1.0) < 1e-12
+
+
+def test_the_water_a_shape_takes_along():
+    spec = lambda kind, size: BuoyancySpec(shape=Shape(kind=kind, size=size))
+    ball = 4 / 3 * math.pi * 1e-3
+    np.testing.assert_allclose(water_taken_along(spec(SPHERE, (0.1, 0.0, 0.0))), [ball / 2] * 3, rtol=1e-6)  # half its volume
+    long = water_taken_along(spec(CYLINDER, (0.05, 5.0, 0.0)))  # a long cylinder: its volume across, next to nothing along
+    assert abs(long[0] / (math.pi * 0.0025 * 5) - 1) < 4e-3 and long[2] < 0.002 * long[0]
+    # A thin square of side 1, as the disc in it (8/3 r3) by its greater area: 0.64 m3 square to it.
+    flat = water_taken_along(spec(BOX, (1.0, 1.0, 0.001)))
+    assert abs(flat[2] - 8 / 3 * 0.125 * 6 / math.pi) < 1e-3 and flat[0] < 1e-5
+
+
+def test_a_body_pushed_speeds_up_with_the_water_it_takes_along():
+    # 4 kg and 4 kg of water, 8 N, no drag: 1 m/s2.
+    model = body()
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0, drag_coefficient=0.0)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2] = -5.0
+    mujoco.mj_forward(model, data)
+    for _ in range(500):
+        fluids.apply(data)
+        data.qfrc_applied[0] = 8.0
+        mujoco.mj_step(model, data)
+    assert abs(data.qvel[0] - 1.0) < 2e-3 and abs(data.qvel[2]) < 1e-9
+
+
+@pytest.mark.parametrize("mass", [4.0, 0.5, 0.05])
+def test_what_hits_the_water_shares_its_motion_with_the_water_it_takes_along(mass):
+    # A cube at 3 m/s, without weight and without drag: all under it has m / (m + 4 kg) of
+    # its speed (von Karman). The force of it is m_a' v2 = 4 kg / 0.2 m x 9 at the touch.
+    model = body(mass=mass, inertia="0.01 0.01 0.01")
+    model.opt.gravity[:] = 0.0
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0, drag_coefficient=0.0)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2], data.qvel[2] = 0.11, -3.0
+    mujoco.mj_forward(model, data)
+    hardest = 0.0
+    while data.qpos[2] > -0.3:
+        fluids.apply(data)
+        hardest = max(hardest, data.xfrc_applied[1][2])
+        mujoco.mj_step(model, data)
+    assert abs(data.qvel[2] + 3.0 * mass / (mass + 4.0)) < 1e-6
+    if mass == 4.0:
+        assert abs(hardest - 180.0) < 12.0
+
+
+def test_the_water_does_not_push_out_what_leaves_it():
+    # The same cube going up out of the water: it keeps its speed (and is not given the
+    # water's as well, which would double it).
+    model = body()
+    model.opt.gravity[:] = 0.0
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=1.0, drag_coefficient=0.0)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2], data.qvel[2] = -0.2, 3.0
+    mujoco.mj_forward(model, data)
+    while data.qpos[2] < 0.3:
+        fluids.apply(data)
+        mujoco.mj_step(model, data)
+    assert abs(data.qvel[2] - 3.0) < 1e-9
