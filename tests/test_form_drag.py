@@ -315,19 +315,21 @@ def waves_of(mass, inertia):
 
 
 def test_the_waves_a_heaving_and_a_rolling_body_makes():
-    # Its waterplane: four patches of 1 m2, 1 m apart. 2400 kg on 1000 x 9.81 x 4 N/m heave
+    # Its waterplane: four patches of 1 m2, d = 2 / sqrt 3 m apart (where they have the
+    # waterplane's second moment, 2 x 2^3 / 12). 2400 kg on 1000 x 9.81 x 4 N/m heave
     # at w = 4.04 rad/s, waves of k = w2 / g = 1.67 /m:
-    # b = 1/2 rho w k e^(-2 k T) x 4 (1 + 2 J0(k) + J0(k sqrt 2)).
+    # b = 1/2 rho w k e^(-2 k T) x 4 (1 + 2 J0(k d) + J0(k d sqrt 2)).
     K = waves_of(2400.0, 800.0)
     w = math.sqrt(1000 * 9.81 * 4 / 2400)
     k = w * w / 9.81
-    np.testing.assert_allclose(K[2, 2], 0.5 * 1000 * w * k * math.exp(-1.2 * k) * 4 * (1 + 2 * j0(k) + j0(k * math.sqrt(2))), rtol=1e-6)
-    # Rolling: held upright by the waterplane (4 x 0.5^2 m4) less what the weight above the
-    # buoyancy takes (2.4 m3 x 1/6 m), 800 kg m2: w = 2.71 rad/s. The patches go up and down
-    # against each other: b = 1/2 rho w k e^(-2 k T) (1 - J0(k sqrt 2)).
-    w = math.sqrt(1000 * 9.81 * 0.6 / 800)
+    d = 2 / math.sqrt(3)
+    np.testing.assert_allclose(K[2, 2], 0.5 * 1000 * w * k * math.exp(-1.2 * k) * 4 * (1 + 2 * j0(k * d) + j0(k * d * math.sqrt(2))), rtol=1e-6)
+    # Rolling: held upright by the waterplane (4/3 m4) less what the weight above the
+    # buoyancy takes (2.4 m3 x 1/6 m), 800 kg m2: w = 3.38 rad/s. The patches go up and down
+    # against each other, d / 2 from the axis: b = 1/2 rho w k e^(-2 k T) d2 (1 - J0(k d sqrt 2)).
+    w = math.sqrt(1000 * 9.81 * (4 / 3 - 0.4) / 800)
     k = w * w / 9.81
-    rolling = 0.5 * 1000 * w * k * math.exp(-1.2 * k) * (1 - j0(k * math.sqrt(2)))
+    rolling = 0.5 * 1000 * w * k * math.exp(-1.2 * k) * d * d * (1 - j0(k * d * math.sqrt(2)))
     np.testing.assert_allclose([K[3, 3], K[4, 4]], [rolling, rolling], rtol=1e-6)
     assert np.abs(K - np.diag(np.diag(K))).max() < 1e-9 and K[0, 0] == K[1, 1] == K[5, 5] == 0.0
     assert np.linalg.eigvalsh(K).min() > -1e-9  # it only takes
@@ -335,12 +337,12 @@ def test_the_waves_a_heaving_and_a_rolling_body_makes():
 
 def test_a_small_body_in_long_waves():
     # So heavy that it swings slowly, the waves far longer than it is: rho w3 A2 / (2 g)
-    # heaving, rho w k3 I2 / 4 rolling (I the waterplane's second moment, 1 m4).
+    # heaving, rho w k3 I2 / 4 rolling (I the waterplane's second moment, 4/3 m4).
     K = waves_of(2.4e6, 8e5)
     w = math.sqrt(1000 * 9.81 * 4 / 2.4e6)
     assert abs(K[2, 2] / (1000 * w ** 3 * 16 / (2 * 9.81)) - 1) < 3e-3
-    w = math.sqrt(1000 * 9.81 * 0.6 / 8e5)
-    assert abs(K[3, 3] / (1000 * w * (w * w / 9.81) ** 3 * 1.0 / 4) - 1) < 3e-3
+    w = math.sqrt(1000 * 9.81 * (4 / 3 - 0.4) / 8e5)
+    assert abs(K[3, 3] / (1000 * w * (w * w / 9.81) ** 3 * (4 / 3) ** 2 / 4) - 1) < 3e-3
 
 
 def test_what_is_all_under_or_would_fall_over_makes_no_waves():
@@ -350,7 +352,7 @@ def test_what_is_all_under_or_would_fall_over_makes_no_waves():
         where = np.array([[[0.0, 0.0, z]]])
         points, under, _, _ = bodies._voxels(where, upright, 0.0, 0.0)
         K = bodies.wave_making(np.array([2400.0]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)), points, under, upright,
-                               where + [0.0, 0.0, 3.0 if z > 0 else 0.0], 1000.0, 9.81)[0, 0]
+                               where + [0.0, 0.0, 6.0 if z > 0 else 0.0], 1000.0, 9.81)[0, 0]
         assert np.isfinite(K).all() and all(K[i, i] == 0.0 for i in quiet) and all(K[i, i] > 0.0 for i in {2, 3, 4} - set(quiet))
 
 

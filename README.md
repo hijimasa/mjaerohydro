@@ -9,8 +9,9 @@ for many environments at once.
   elements along the span. A wing in elements is a lifting line (Prandtl): its downwash, the fall
   of the lift towards the tips and the induced drag come out of it. Unsteady effects (Wagner lag,
   added mass). In air, in water, or by where the water's surface is.
-- **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
-  water; level water or waves; wind and current.
+- **Floating and sinking**: the water's pressure on a geom's skin, summed over what of it is under
+  water - the weight of the water displaced, where it acts, and how the body rights itself; level
+  water or waves; wind and current.
 - **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), the waves a bobbing or rocking body makes and the wave resistance of one that goes along, friction on the wetted skin (ITTC 1957), and the
   air on what is above the water.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
@@ -250,8 +251,18 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   of them in six elements) takes 9 ms for one robot with numpy, 1.3 s for 4096 environments (0.5 s
   with torch in single precision, on a laptop CPU); that is done every `aerodynamics_dt`, every tenth
   step to begin with. With `aerodynamics_implicit=False` it is 1.4 ms, 0.15 s and 0.07 s.
-- The water's resistance takes a root of the cosine between a voxel's motion and the water's normal:
-  where a voxel turns from rising to sinking it is sensitive to the last digits. That is the model.
+- The buoyancy is the water's pressure, rho g times the depth, summed over the triangles of the
+  shape's skin, each cut where the water's surface crosses it. For a box (12 triangles) and a mesh
+  (its own) that is exact on level water at any attitude: the volume under, the middle of it, and
+  so the lever that rights a heeled body (a box 2 x 1 x 0.5 m heeled by 0.3 rad: the wall-sided
+  formula to 1e-8 N m). A sphere is 320 triangles and a cylinder 32 sides, made as large as holds
+  their volume (a spherical cap: within 1 %; a lying cylinder: 0.3 %). On waves the same sum pushes
+  a body down the water's slope. A mesh has to be closed. It costs 0.2 ms a step for a box and
+  0.4 ms for a sphere, and for 4096 environments 0.05 s and 1.5 s (numpy): many spheres in many
+  environments are better given as boxes or coarse meshes. That box rolls with a period of 1.56 s
+  (1.46 s by its metacentric height and the water it takes along, without damping).
+- The water's resistance on a moving body (its pressure, the water taken along, the waves) still
+  goes by eight parts of the shape.
 - Water is 800 times as dense as air: a wing's forces there would stop a light body within a
   millisecond, and held as they are at the start of a step they throw it back out at many times its
   speed. So the forces held are not those of the moment but their mean over the time they are held

@@ -53,10 +53,7 @@ def play(backend, cases, runs, bodies=None, steps=None):
         assert (xp.to_numpy(reaches) == get(i, "reaches")).all()
         inside = bodies.presence(reaches, lowest[..., 2], level)
         assert (xp.to_numpy(inside) == get(i, "in")).all(), f"in the water or not, step {i}"
-        points, forces, submerged = bodies.compute(mass, position, R, water, time, first["water_density"], 9.81)
-        close(xp.to_numpy(submerged), get(i, "submerged"), "submerged")
-        close(xp.to_numpy(xp.sum(forces, 2)), get(i, "buoyancy_force"), "buoyancy")
-        close(xp.to_numpy(xp.sum(xp.cross(points - centre[:, :, None, :], forces), 2)), get(i, "buoyancy_torque"), "buoyancy's torque")
+        # (Nor the buoyancy: the C++ had it by eight voxels, here it is the pressure on the skin.)
         # (The resistance is not compared: the C++ had pressure and suction by rule of thumb in it.)
     return bodies
 

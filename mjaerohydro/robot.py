@@ -325,10 +325,8 @@ class RobotFluids:
         com, where = self._group_com(state, self.float_group, self.float_group_mass, own)
         mass = self.float_mass
         current = xp.zeros((B, 1, 3)) + xp.array(self.current).reshape((-1, 1, 3))
-        # Each voxel of the link's shape pushes up as far as it is under water.
-        points, forces, submerged = floats.compute(mass, position, R, self.water, time[..., None], 1000.0 * s.water_density, lay.gravity)
-        force = xp.sum(forces, 2)
-        torque = xp.sum(xp.cross(points - own[:, :, None, :], forces), 2)
+        # The water's pressure on the shape's skin, as far as it is under water.
+        force, torque, submerged = floats.buoyancy(mass, position, R, self.water, time[..., None], 1000.0 * s.water_density, lay.gravity, own)
         arm = com - own
         turning, moving = self._velocity(state, self.float_body, com)
         # (What else acts on the body, as far as it is known here: its weight and the buoyancy.)

@@ -16,6 +16,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 | `test_form_drag.py` | the water's pressure on the faces of a floating shape: the areas a box, a sphere, a cylinder and a mesh show; sinking, coasting, going aslant and spinning against numbers worked out by hand; a cube edge on against the measured drag; the lift of a tilted bottom; half out of the water; a body an eighth of the water's weight thrown in at 11 m/s; the water a sphere, a long cylinder and a thin plate take along; a body pushed with it; what hits the water left with m / (m + m_a) of its speed (von Karman), and not pushed out again; the skin a shape has and the friction on it (a hull along and across, half under, a cylinder, a sphere, laminar, turning); a slab drifting in the wind at the speed the air and the water balance at; the waves a heaving and a rolling slab makes against the sum over its waterplane worked out by hand, and against the formulas of a small body in long waves; none from what is all under; a bobbing and rocking slab coming to rest; the wave resistance of a hull against Michell's integral at five speeds, its humps and hollows, a sphere far under against Havelock's doublet, any course, and the limit of what the water's surface can carry (a blunt hull at it, a thin one and a sphere below it) | 1e-9 m/s (1e-6 where it turns) |
 | `test_mujoco.py` | numbers worked out by hand: sinking, rising, pushed, drifting; a wing's lift and drag; surfaces on sites and bodies, floating geoms (box, sphere, cylinder, mesh) | 2e-3 m/s, 2e-3 N |
 | `test_aero.py`, `test_hydro.py` | numbers worked out by hand; 4096 environments at once | |
+| `test_buoyancy.py` | the water's pressure summed over a shape's skin: a box at any attitude and on its corner, a heeled box against the wall-sided formula, a spherical cap, a lying and a standing cylinder, a wedge as a mesh (and inside out), water that slopes | 1e-8 N; 0.1 to 0.2 % a sphere, 0.3 % a cylinder; 5 % on a wave |
 | `test_mjlab.py` | `MjlabFluids` on a stand-in for mjlab's `Simulation` against the CPU side: 3 environments, one reset on the way | 4e-7 of the force in double precision |
 
 All of them run on numpy and on torch (CPU). None has been run on a GPU.
@@ -45,7 +46,12 @@ These things here are not as in that C++, on purpose, because it was wrong there
   but that damping; here the waves it makes do, and a body that goes along has its wave
   resistance.) There is no C++ of this: it is tested against numbers worked out
   by hand. The trajectory of a boat in that simulator and the golden file's figures of the
-  resistance, which this changes, are no longer compared; the golden file's buoyancy is.
+  resistance, which this changes, are no longer compared.
+- The buoyancy is the water's pressure summed over the shape's skin, cut exactly at the water's
+  surface. (There a shape was eight voxels, each pushing up by how far it was under and leaning
+  to the water's normal: a box's waterplane had three quarters of its second moment.) The
+  golden file's buoyancy is no longer compared; how its shapes are cut into voxels, its water
+  and what is in the water's box are.
 
 - Nothing holds the forces back. (There the forces were worked out twice a step and averaged,
   the turning and the vertical force smoothed over 0.1 s, the coefficients kept from changing

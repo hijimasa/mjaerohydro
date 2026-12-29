@@ -1,9 +1,10 @@
 """Buoyancy and the water's resistance on floating bodies, for any number
 of environments at once (see NOTICE for where the models come from).
 
-A link's collision shape is cut into (up to) eight voxels, and each pushes up by its share of
-the weight of the water the link displaces, as far as it is under water
-(ArticulationFloatingObject of NaughtyWaterBuoyancy). As it moves it meets the water's
+A link's collision shape is pushed by the water's pressure on its skin, summed over what of
+the skin is under water (buoyancy): the weight of the water displaced, through the middle of
+it. For what the water does to a moving body the shape is cut into (up to) eight voxels
+(after ArticulationFloatingObject of NaughtyWaterBuoyancy). As it moves it meets the water's
 pressure on its faces and takes water along, and what of it is above the water meets the air
 (form_drag). A 'hydrodynamic' link also meets the water's friction on its wetted skin
 (friction).
@@ -160,6 +161,58 @@ def drag_areas(spec: BuoyancySpec):
     return [cd(DRAG_OF_A_MESH) * float(a) for a in shown]
 
 
+def _ball(divisions=2):
+    """A ball of radius 1 in triangles: an icosahedron, each triangle cut in four as often as said."""
+    t = (1.0 + math.sqrt(5.0)) / 2.0
+    points = [np.array(v, dtype=float) / math.sqrt(1.0 + t * t) for v in (
+        (-1, t, 0), (1, t, 0), (-1, -t, 0), (1, -t, 0), (0, -1, t), (0, 1, t), (0, -1, -t), (0, 1, -t), (t, 0, -1), (t, 0, 1), (-t, 0, -1), (-t, 0, 1))]
+    faces = [(0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2), (10, 7, 6), (7, 1, 8),
+             (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5), (2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)]
+    triangles = [[points[i] for i in f] for f in faces]
+    for _ in range(divisions):
+        finer = []
+        for a, b, c in triangles:
+            ab, bc, ca = ((a + b) / np.linalg.norm(a + b), (b + c) / np.linalg.norm(b + c), (c + a) / np.linalg.norm(c + a))
+            finer += [[a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]]
+        triangles = finer
+    return np.array(triangles)
+
+
+def hull(spec: BuoyancySpec):
+    """The shape's skin as triangles in the link's frame, their corners counted so that
+    they face outwards: (T, 3, 3). A box in 12 and a mesh in its own are the shape itself; a
+    sphere (320) and a cylinder (32 sides) are made as large as holds the shape's volume."""
+    shape, axes = spec.shape, _axes(spec.shape.origin_quat)
+    if shape.kind == BOX:
+        x, y, z = (abs(v) / 2.0 for v in shape.size[:3])
+        c = np.array([(sx * x, sy * y, sz * z) for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+        faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+        own = np.array([[c[i] for i in f] for f in faces])
+    elif shape.kind == SPHERE:
+        own = _ball() * abs(shape.size[0])
+    elif shape.kind == CYLINDER:
+        sides, r, h = 32, abs(shape.size[0]), abs(shape.size[1]) / 2.0
+        ring = [np.array([r * math.cos(2 * math.pi * i / sides), r * math.sin(2 * math.pi * i / sides), 0.0]) for i in range(sides)]
+        up, down, own = np.array([0.0, 0.0, h]), np.array([0.0, 0.0, -h]), []
+        for i in range(sides):
+            a, b = ring[i], ring[(i + 1) % sides]
+            own += [[a + down, b + down, b + up], [a + down, b + up, a + up], [up, a + up, b + up], [down, b + down, a + down]]
+        own = np.array(own)
+    else:
+        vertices = np.asarray(shape.vertices, dtype=float).reshape(-1, 3)
+        own = np.array([[vertices[i] for i in t] for t in shape.triangles]).reshape(-1, 3, 3)
+    if not len(own):
+        return np.zeros((0, 3, 3))
+    six = float(np.sum(np.einsum("ti,ti->t", own[:, 0], np.cross(own[:, 1], own[:, 2]))))
+    if six < 0.0:  # facing inwards
+        own, six = own[:, ::-1], -six
+    if shape.kind in (SPHERE, CYLINDER) and six > 0.0:
+        exact = 4.0 / 3.0 * math.pi * abs(shape.size[0]) ** 3 if shape.kind == SPHERE else math.pi * shape.size[0] ** 2 * abs(shape.size[1])
+        grow = (exact / (six / 6.0)) ** (1.0 / 3.0 if shape.kind == SPHERE else 0.5)
+        own = own * (np.array([grow, grow, grow if shape.kind == SPHERE else 1.0]))
+    return np.asarray(shape.origin_xyz) + own @ axes
+
+
 def skin_areas(spec: BuoyancySpec):
     """The skin of the shape that a motion along it rubs, as three pairs of faces square to
     the shape's axes [m2]: (3,). A box's faces as they are; a cylinder's ends, and its side as
@@ -278,6 +331,10 @@ class FloatingBodies:
         self.hydrodynamic = flag(lambda s: s.hydrodynamic)
         self.drag_areas = xp.array([drag_areas(s) for s in self.specs])  # (L, 3)
         self.skin = xp.array([skin_areas(s) for s in self.specs])  # (L, 3)
+        hulls = [hull(s) for s in self.specs]
+        self.T = T = max([len(h) for h in hulls] + [1])
+        self.hull = xp.array(np.array([np.concatenate([h, np.zeros((T - len(h), 3, 3))]) for h in hulls]))  # (L, T, 3, 3), in the link's frame
+        self.hull_volume = xp.array([float(np.sum(np.einsum("ti,ti->t", h[:, 0], np.cross(h[:, 1], h[:, 2])))) / 6.0 if len(h) else 0.0 for h in hulls])
         self.voxel_size = xp.array([list(s.voxel_size) for s in self.specs])  # (L, 3), along the link's axes
         u = (np.arange(WAKE_DIRECTIONS) + 0.5) * WAKE_REACH / WAKE_DIRECTIONS  # the wake's directions, sec theta = cosh u
         self.wake_cosh, self.wake_sinh, self.wake_weight = xp.array(np.cosh(u)), xp.array(np.sinh(u)), xp.array(np.full(len(u), WAKE_REACH / WAKE_DIRECTIONS))
@@ -373,27 +430,64 @@ class FloatingBodies:
         under = xp.clip((level - points[..., 2] + safe / 2) / safe, 0.0, 1.0)
         return points, under, normal, standing
 
-    def compute(self, body_mass, link_position, R, water, time=0.0, water_density=1000.0, gravity=9.81):
-        """ArticulationFloatingObject.FixedUpdate: where the voxels are in the world
-        (B, L, V, 3), the force at each [N] (upwards, leaning towards the water's normal
-        where the voxel is partly out), and the share of each link under water (B, L).
+    def buoyancy(self, body_mass, link_position, R, water, time=0.0, water_density=1000.0, gravity=9.81, about=None):
+        """The water's pressure on the shape's skin, rho g times the depth, summed over the
+        skin that is under: the force, the torque about the point 'about' (the link's origin
+        without), (B, L, 3) each, and the share of the shape's volume that is under, (B, L).
 
-        water: a WaterSurface, or the height of level water. time: the simulation's [s], a
-        number or (B, 1, 1). water_density in kg/m3, gravity in m/s2 (positive).
+        The skin is the shape's triangles (hull()), and the sum over each is exact for water
+        whose depth goes evenly over it: the triangle is cut where the water's surface
+        crosses it. On level water that is, for a box and a mesh, the weight of the water
+        displaced, straight up through the middle of it, at any attitude - and so are the
+        waterplane and how the body rights itself. Where the water's surface slopes (a wave)
+        the same sum pushes the body down the slope, by rho g V times the slope.
+
+        The force is that of the shape's own volume, times what the link is to displace
+        (displaced_volume()) against it. water: a WaterSurface, or the height of level water.
+        time: the simulation's [s], a number or (B, 1, 1).
         """
         xp = self.xp
+        B, L, T = self.num_envs, self.L, self.T
         with xp.errstate():
-            points, under, n, standing = self._voxels(link_position, R, water, time)
-            count = xp.where(self.voxel_count > 0.0, self.voxel_count, 1.0)
-            each = (water_density * self.displaced_volume(body_mass) * gravity / count + xp.zeros((self.num_envs, self.L)))[..., None]
-            live = self.voxel_valid & standing[..., None]
-            under = xp.where(live, under, 0.0)
-            lean = xp.sqrt(n[..., 0] ** 2 + n[..., 1] ** 2)
-            leaning = (under > 0.0) & (lean > 1e-12)
-            angle = xp.atan2(lean, n[..., 2]) * (1.0 - under)
-            sideways = xp.where(leaning, each * under * xp.sin(angle) / xp.where(leaning, lean, 1.0), 0.0)
-            forces = xp.stack([sideways * n[..., 0], sideways * n[..., 1], xp.where(leaning, each * under * xp.cos(angle), each * under)], -1)
-            return points, forces, xp.sum(under, -1) / count
+            corners = link_position[:, :, None, None, :] + xp.sum(R[:, :, None, None, :, :] * self.hull[:, :, :, None, :], -1)  # (B, L, T, 3, 3)
+            flat = corners.reshape((B, L, T * 3, 3))
+            level, _ = _sample(xp, water, flat, time)
+            depth = (level - flat[..., 2]).reshape((B, L, T, 3))
+            origin = link_position if about is None else about
+            p = corners - origin[:, :, None, None, :]
+            area_vector = 0.5 * xp.cross(p[..., 1, :] - p[..., 0, :], p[..., 2, :] - p[..., 0, :])  # outwards
+            # The triangle as a whole, by the depth with its sign ...
+            total = xp.sum(depth, -1)
+            pushed = total / 3.0  # the integral of the depth over the triangle, against its area
+            where = (total[..., None] * xp.sum(p, -2) + xp.sum(depth[..., None] * p, -2)) / 12.0  # and of the depth times the place
+            # ... and the corner that is on the other side of the water's surface than the
+            # other two: the small triangle it cuts off, by the depth from the surface.
+            wet = depth > 0.0
+            number = xp.sum(xp.where(wet, 1.0, 0.0), -1)
+            cut_push, cut_where = 0.0, 0.0
+            for i in range(3):
+                j, k = (i + 1) % 3, (i + 2) % 3
+                sign = xp.where(number == 1.0, 1.0, -1.0)
+                odd = ((number == 1.0) & wet[..., i]) | ((number == 2.0) & ~wet[..., i])
+                a, b, c = sign * depth[..., i], sign * depth[..., j], sign * depth[..., k]
+                to_b = a / xp.where(odd & (a - b > 0.0), a - b, 1.0)
+                to_c = a / xp.where(odd & (a - c > 0.0), a - c, 1.0)
+                share = xp.where(odd, to_b * to_c, 0.0)  # of the triangle's area
+                met_b = p[..., i, :] + to_b[..., None] * (p[..., j, :] - p[..., i, :])
+                met_c = p[..., i, :] + to_c[..., None] * (p[..., k, :] - p[..., i, :])
+                cut_push = cut_push + share * a / 3.0
+                cut_where = cut_where + (share * a / 12.0)[..., None] * (2.0 * p[..., i, :] + met_b + met_c)
+            whole = (number >= 2.0)
+            one = number == 1.0
+            push = xp.where(whole, pushed, 0.0) + xp.where(one, cut_push, xp.where(number == 2.0, cut_push, 0.0))
+            place = xp.where(whole[..., None], where, 0.0) + xp.where((one | (number == 2.0))[..., None], cut_where, 0.0)
+            scale = (water_density * gravity * self.displaced_volume(body_mass) / xp.where(self.hull_volume > 0.0, self.hull_volume, 1.0)
+                     + xp.zeros((B, L)))
+            force = -xp.sum(area_vector * push[..., None], 2) * scale[..., None]
+            torque = -xp.sum(xp.cross(place, area_vector), 2) * scale[..., None]
+            # The volume under: of the depth's own push, straight up.
+            under = -xp.sum(area_vector[..., 2] * push, -1) / xp.where(self.hull_volume > 0.0, self.hull_volume, 1.0)
+            return force, torque, xp.clip(under, 0.0, 1.0)
 
     # ---- the water's resistance ----------------------------------------------------------
 
@@ -578,7 +672,9 @@ class FloatingBodies:
         e1 = xp.where((length > 1e-6)[..., None], level / xp.where(length > 1e-6, length, 1.0)[..., None], fallback)
         e2 = xp.stack([-e1[..., 1], e1[..., 0], e1[..., 0] * 0.0], -1)
         up = xp.stack([e1[..., 0] * 0.0, e1[..., 0] * 0.0, e1[..., 0] * 0.0 + 1.0], -1)
-        out = points - middle[:, :, None, :]
+        # (Each patch is taken further out than its middle, at Gauss's two places of the
+        # waterplane's width, so that the patches have the waterplane's own second moment.)
+        out = (points - middle[:, :, None, :]) * (2.0 / math.sqrt(3.0))
         xi, eta = xp.sum(out * e1[:, :, None, :], -1), xp.sum(out * e2[:, :, None, :], -1)
         apart = xp.sqrt((xi[..., :, None] - xi[..., None, :]) ** 2 + (eta[..., :, None] - eta[..., None, :]) ** 2)
         # What holds the body where it floats, and what it has to be moved: the frequencies.
