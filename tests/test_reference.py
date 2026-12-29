@@ -1,10 +1,8 @@
-"""The same robots in the reference simulator (C++, see tests/README.md) and here: a boat on the waves in
-wind and current (buoyancy, the water's resistance, a sail on a body fixed to the hull), and
-a glider (a wing in blade elements with unsteady effects, a tail, a fin that turns freely).
-tests/reference/trajectories.json is where the reference simulator had them.
+"""The same robot in the reference simulator (C++, see tests/README.md) and here: a boat on the
+waves in wind and current (buoyancy and the water's resistance; without its sail, see there).
+tests/reference/trajectories.json is where the reference simulator had it.
 
-The two are the same model stepped by the same MuJoCo, so they stay together to the last
-digits; a flight is chaotic, though, and another version of MuJoCo may part them sooner.
+The two are the same model stepped by the same MuJoCo, so they stay together to the last digits.
 """
 import json
 import os
@@ -22,11 +20,11 @@ HERE = os.path.join(os.path.dirname(__file__), "reference")
 NODE = json.load(open(os.path.join(HERE, "trajectories.json")))
 
 
-@pytest.mark.parametrize("name", ["boat", "glider"])
+@pytest.mark.parametrize("name", ["boat"])
 def test_the_robot_moves_as_in_the_reference_simulator(name):
     model = mujoco.MjModel.from_xml_path(os.path.join(HERE, name + ".xml"))
     data = mujoco.MjData(model)
-    fluids = MujocoFluids(model, prefix=name + "/", **ROBOTS[name], water=WaterSurface(NODE["water_level"]), wind=NODE["wind"],
+    fluids = MujocoFluids(model, prefix=name + "/", floats=ROBOTS[name]["floats"], water=WaterSurface(NODE["water_level"]), wind=NODE["wind"],
                           current=NODE["current"])
     assert not fluids.notes
     mujoco.mj_forward(model, data)

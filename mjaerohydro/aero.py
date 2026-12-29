@@ -5,7 +5,9 @@ any number of environments at once.
 Every array has the environments first and the robot's surfaces second: (B, S, ...). The
 blade elements come third, padded to the largest number of them. What the C++ does
 surface by surface with ifs is done here with masks; the numbers are the same (the tests
-compare with a C++ implementation of the same, step by step).
+compare with a C++ implementation of the same, step by step). Not from there: the lift is
+square to the flow, and a wing in elements is a lifting line (lifting_line() below), which
+the tests compare with the theory.
 
 Vectors are in the world's frame (z up). A surface's own frame: x ahead (the chord), y to the left (the span), z up (its normal).
 """
@@ -13,6 +15,8 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+
+import numpy as np
 
 from .backend import NumpyBackend
 
@@ -30,6 +34,9 @@ MAX_SURFACE_SPEED = 100.0
 VERTICAL_FORCE_FILTER_TIME = 0.1
 ANGULAR_VELOCITY_FILTER_TIME = 0.1
 MAX_ANGULAR_SPEED = 10.0
+MAX_DOWNWASH = 0.5  # of the speed across the span: what a lifting line may turn the flow by
+TIP_INSET = 0.15  # of an element's width: see lifting_line()
+WAKE_TIME = 0.15  # [s] in which the downwash of a "simple wake" follows the lifting line
 
 AIR, WATER, AUTO = 0, 1, 2  # <fluid_medium>
 NONE, PRANDTL, MOMENTUM, SIMPLE_WAKE = 0, 1, 2, 3  # <induced_velocity_model>
@@ -84,6 +91,29 @@ class SurfaceSpec:
         return self.water_density if self.fluid_medium == WATER else self.air_density
 
 
+def lifting_line(position, width, chord, lift_slope):
+    """Prandtl's lifting line in horseshoe vortices, one an element: the bound vortex across
+    the element, a trailing vortex from each of its ends. position, width, chord: of the
+    elements along the span [m]; lift_slope: of the section [1/rad].
+
+    Returns (downwash, solve), two (E, E) arrays: downwash @ circulation is the downwash
+    [m/s] at each element's middle (positive under a wing that lifts; an element is in the
+    downwash of its own vortices and in the upwash of the others'), and solve is the inverse
+    of 1 + (chord * lift_slope / 2) * downwash, which takes what is missing of the
+    circulations to what has to be added to them (exactly so below the stall).
+    """
+    y, b, c = (np.asarray(v, dtype=float) for v in (position, width, chord))
+    low, high = y - 0.5 * b, y + 0.5 * b
+    # The two outermost vortices are a little inside the tips. With vortices at the very tips,
+    # six elements of a rectangular wing lift 4 % more and have 9 % less induced drag than a
+    # thousand; with them 0.15 of an element's width inside, 2 % more and 1 % less (and the
+    # thousand the same).
+    low[0], high[-1] = low[0] + TIP_INSET * b[0], high[-1] - TIP_INSET * b[-1]
+    downwash = (1.0 / (y[:, None] - low[None, :]) - 1.0 / (y[:, None] - high[None, :])) / (4.0 * math.pi)
+    solve = np.linalg.inv(np.eye(len(y)) + (0.5 * c * lift_slope)[:, None] * downwash)
+    return downwash, solve
+
+
 class AeroSurfaces:
     """The surfaces of one robot in num_envs environments: AeroSurface and what
     AerodynamicsController does around it (SurfaceDriver in the C++).
@@ -113,7 +143,6 @@ class AeroSurfaces:
         self.air_density, self.water_density = per(lambda s: s.air_density), per(lambda s: s.water_density)
         self.relaxation = per(lambda s: s.induced_velocity_relaxation)
         self.tolerance = per(lambda s: s.induced_velocity_tolerance)
-        self.taper = per(lambda s: s.taper_ratio)
         self.added_mass_coefficient = per(lambda s: s.added_mass_coefficient)
         self.wagner_time_constant = per(lambda s: s.wagner_time_constant)
         self.is_auto = xp.bools([s.fluid_medium == AUTO for s in self.specs])
@@ -125,7 +154,6 @@ class AeroSurfaces:
         self.iterations = max([1 if s.induced_velocity_model == NONE else s.max_induced_velocity_iterations for s in self.specs if s.num_elements > 1] + [0])
         self.wagner = xp.bools([s.enable_unsteady_effects and s.enable_wagner_lag for s in self.specs])
         self.added_mass = xp.bools([s.enable_unsteady_effects and s.enable_added_mass for s in self.specs])
-        self.oswald = per(lambda s: min(max(0.95 - 0.02 * s.effective_aspect_ratio() - 0.1 * abs(s.taper_ratio - 0.45), 0.7), 0.98))
 
         # AeroSurface.InitializeBladeElements, padded: (S, E).
         frac, pos, chord, twist, espan, valid = [], [], [], [], [], []
@@ -147,6 +175,14 @@ class AeroSurfaces:
         self.e_area = self.e_chord * self.e_span
         self.e_valid = xp.bools(valid)
         self.e_count = xp.array([float(max(s.num_elements, 1)) for s in self.specs])
+        # Wings (PRANDTL, SIMPLE_WAKE): the lifting line of each, padded with elements of no effect.
+        self.lifting = self.is_model[PRANDTL] | self.is_model[SIMPLE_WAKE]
+        downwash, solve = np.zeros((S, E, E)), np.zeros((S, E, E)) + np.eye(E)
+        for k, s in enumerate(self.specs):
+            n = s.num_elements
+            if n > 1 and s.induced_velocity_model in (PRANDTL, SIMPLE_WAKE):
+                downwash[k, :n, :n], solve[k, :n, :n] = lifting_line(pos[k][:n], espan[k][:n], chord[k][:n], s.lift_slope)
+        self.ll_downwash, self.ll_solve = xp.array(downwash), xp.array(solve)
 
         # The medium each surface is taken to be in (see the C++ Surface's constructor).
         water0, density0 = [], []
@@ -175,7 +211,7 @@ class AeroSurfaces:
             "e_velocity": xp.zeros((B, S, E, 3)), "e_aoa": xp.zeros((B, S, E)), "e_cl": xp.zeros((B, S, E)), "e_cd": xp.zeros((B, S, E)),
             "e_prev_velocity": xp.zeros((B, S, E, 3)), "e_prev_cl": xp.zeros((B, S, E)), "e_prev_cd": xp.zeros((B, S, E)),
             "e_prev_init": xp.full_bool((B, S, E), False), "e_lag": xp.zeros((B, S, E)), "e_tip_loss": xp.zeros((B, S, E)) + 1.0,
-            "wake_induced": xp.zeros((B, S, E, 3)), "wake_strength": xp.zeros((B, S, E)),
+            "wake_induced": xp.zeros((B, S, E, 3)),
             "f_angular": xp.zeros((B, S, 3)), "has_angular": xp.full_bool((B, S), False),
             "f_vertical": xp.zeros((B, S)), "has_vertical": xp.full_bool((B, S), False),
         }
@@ -330,31 +366,22 @@ class AeroSurfaces:
         q = 0.5 * self.density * speed2
         area = self.chord * self.span
         drag_dir = up * (ly / speed)[..., None] + forward * (lz / speed)[..., None]
-        lift_dir = xp.where((((lz / speed) ** 2) < 0.01)[..., None], forward, up)
+        # The lift square to the flow (across the span), on the side of the surface's normal.
+        side = xp.where(lz <= 0.0, 1.0, -1.0)
+        lift_dir = (forward * (ly / speed)[..., None] - up * (lz / speed)[..., None]) * side[..., None]
         force = lift_dir * (cl * q * area)[..., None] + drag_dir * (cd * q * area)[..., None]
         torque = self._pitching_moment(forward, left, cm * q * area * self.chord) + xp.cross(relative, force)
         mask = active[..., None]
         return xp.where(mask, force, 0.0), xp.where(mask, torque, 0.0), aoa, cl, cd
 
-    def _induced(self, cl, velocity, dt, update):
-        """InducedVelocityModel.cs: the induced velocity (its y, the only part there is) and the
-        tip loss of each element, for the four models. 'update': (B, S), where the wake's
-        memory moves on."""
-        xp, st = self.xp, self.state
+    def _induced(self, cl, velocity):
+        """The momentum model (rotors): the induced velocity (its y, the only part there is)
+        and the tip loss of each element. Nothing, and no loss, for the other models."""
+        xp = self.xp
         valid = self.e_valid
-        ar = self.ar[..., None]
-        V = xp.sqrt(xp.sum(velocity * velocity, -1))
         vy, vz = velocity[..., 1], velocity[..., 2]
         zeros = xp.zeros(tuple(cl.shape))
         out_y, out_f = zeros, zeros + 1.0
-        induced3 = None
-        if bool(self.is_model[PRANDTL].any()):
-            y = self.e_frac
-            F = xp.clip(xp.sqrt(xp.maximum(1.0 - y * y, 0.01)) * (1.0 - 0.2 * xp.abs(self.taper[..., None] - 0.45) * (1.0 - y)), 0.05, 1.0)
-            w = xp.clip(V * cl / (math.pi * ar * self.oswald[..., None]) * (1.0 + 0.3 * (1.0 - F)), 0.0, V * 0.3)
-            wy = xp.where((V > 0.1) & (ar > 0.1), xp.where(cl >= 0.0, -1.0, 1.0) * xp.abs(w), 0.0)
-            m = self.is_model[PRANDTL][..., None]
-            out_y, out_f = xp.where(m, wy, out_y), xp.where(m, F + zeros, out_f)
         if bool(self.is_model[MOMENTUM].any()):
             density = self.air_density[..., None]  # the C# has only air here
             v2 = xp.sum(velocity * velocity, -1)
@@ -377,25 +404,7 @@ class AeroSurfaces:
             F = xp.clip((2.0 / math.pi) * xp.acos(xp.clip(xp.exp(-f_tip), -1.0, 1.0)), 0.05, 1.0)
             m = self.is_model[MOMENTUM][..., None]
             out_y, out_f = xp.where(m, -v_i / xp.sqrt(F), out_y), xp.where(m, F, out_f)
-        if bool(self.is_model[SIMPLE_WAKE].any()):
-            eta = self.e_frac
-            w_qs = xp.where((V > 0.1) & (ar > 0.1), V * cl / (math.pi * ar * 0.75), 0.0)
-            target = xp.stack([zeros, -w_qs, zeros], -1)
-            developed = st["wake_induced"] + (target - st["wake_induced"]) * (1.0 - math.exp(-dt / 0.15))
-            strength = st["wake_strength"] * math.exp(-dt / 0.5) + xp.abs(cl) * V * 0.1 * dt / 0.5
-            sign = xp.where(cl >= 0.0, 1.0, -1.0)
-            induced3 = developed + xp.stack([zeros, -sign * strength * 0.2, zeros], -1)
-            size = xp.sqrt(xp.sum(induced3 * induced3, -1))
-            limit = xp.maximum(V * 0.6, 1.0)
-            induced3 = xp.where((size > limit)[..., None], induced3 * (limit / xp.where(size > 0.0, size, 1.0))[..., None], induced3)
-            m = (self.is_model[SIMPLE_WAKE] & update)[..., None]
-            st["wake_induced"] = xp.where(m[..., None], developed, st["wake_induced"])
-            st["wake_strength"] = xp.where(m, strength, st["wake_strength"])
-            out_f = xp.where(self.is_model[SIMPLE_WAKE][..., None], 1.0 - 0.35 * eta * eta + zeros, out_f)
-        induced = xp.stack([zeros, out_y, zeros], -1)
-        if induced3 is not None:
-            induced = xp.where(self.is_model[SIMPLE_WAKE][..., None, None], induced3, induced)
-        return induced, out_f
+        return xp.stack([zeros, out_y, zeros], -1), out_f
 
     def _blade_elements(self, fluid, forward, left, up, relative, dt, angular, d):
         """The surface in elements along its span."""
@@ -411,13 +420,19 @@ class AeroSurfaces:
         velocity = xp.stack([lx, ly, lz], -1)
         moving = (xp.sum(velocity * velocity, -1) >= 0.0001) & valid
         st["e_velocity"] = xp.where(valid[..., None], velocity, st["e_velocity"])
-        slope = d["slope"][..., None]
+        # A wing's lifting line works with the section's lift slope (what the wing's span does
+        # to it is the downwash, found below); the others with the finite wing's.
+        slope = xp.where(self.lifting, self.lift_slope, d["slope"])[..., None]
         high, low = d["high"][..., None], d["low"][..., None]
+        lifting = self.lifting[..., None]  # (S, 1)
+        in_plane = xp.sqrt(velocity[..., 1] ** 2 + velocity[..., 2] ** 2)  # the speed across the span
 
         # The induced velocities, found by going round until they settle.
         induced = xp.zeros((B, S, E, 3))
+        circulation = xp.zeros((B, S, E))
         converged = xp.full_bool((B, S), False)
         tip_loss = st["e_tip_loss"]
+        zeros = xp.zeros((B, S, E))
         for iteration in range(self.iterations):
             going = (iteration < self.max_iterations) & ~converged & self.blade  # (B, S)
             previous = induced
@@ -429,10 +444,21 @@ class AeroSurfaces:
             st["e_aoa"] = xp.where(now, aoa, st["e_aoa"])
             st["e_cl"] = xp.where(now, cl * scale, st["e_cl"])
             st["e_cd"] = xp.where(now, cd * scale, st["e_cd"])
-            fresh, loss = self._induced(st["e_cl"], velocity, dt, going)
             g = going[..., None]
+            # Rotors: the momentum model, taken part of the way.
+            fresh, loss = self._induced(st["e_cl"], velocity)
             tip_loss = xp.where(g & valid, loss, tip_loss)
             relaxed = previous + (fresh - previous) * self.relaxation[..., None, None]
+            # Wings: each element's circulation is 1/2 V c cl in the downwash of them all. What
+            # is missing of it is put right for all the elements together.
+            missing = xp.where(moving & lifting, 0.5 * in_plane * self.e_chord * st["e_cl"], 0.0) - circulation
+            step = (self.ll_solve @ missing[..., None])[..., 0] * self.relaxation[..., None]
+            circulation = xp.where(g & valid & lifting, circulation + step, circulation)
+            wash = (self.ll_downwash @ circulation[..., None])[..., 0]
+            wash = xp.clip(wash, -MAX_DOWNWASH * in_plane, MAX_DOWNWASH * in_plane)
+            line = xp.stack([zeros, -wash, zeros], -1)
+            fresh = xp.where(lifting[..., None], line, fresh)
+            relaxed = xp.where(lifting[..., None], line, relaxed)
             change = xp.sqrt(xp.sum((fresh - previous) ** 2, -1))
             size = xp.sqrt(xp.sum(fresh * fresh, -1))
             max_change = xp.amax(xp.where(valid, change, 0.0), -1)
@@ -441,6 +467,12 @@ class AeroSurfaces:
             induced = xp.where((g & valid)[..., None], relaxed, induced)
             converged = xp.where(going, done, converged)
         st["e_tip_loss"] = tip_loss
+        if bool(self.is_model[SIMPLE_WAKE].any()):
+            # The wake takes its time: the downwash follows what the lifting line says.
+            wake = (self.is_model[SIMPLE_WAKE][..., None] & valid)[..., None]
+            developed = st["wake_induced"] + (induced - st["wake_induced"]) * (1.0 - math.exp(-dt / WAKE_TIME) if dt > 0.0 else 0.0)
+            st["wake_induced"] = xp.where(wake, developed, st["wake_induced"])
+            induced = xp.where(wake, developed, induced)
 
         # The forces.
         effective = velocity + induced
@@ -465,14 +497,20 @@ class AeroSurfaces:
         cd = xp.where(limited, xp.clip(cd, st["e_prev_cd"] - MAX_CD_RATE * dt, st["e_prev_cd"] + MAX_CD_RATE * dt), cd)
         st["e_cl"] = xp.where(moving, cl, st["e_cl"])
         st["e_cd"] = xp.where(moving, cd, st["e_cd"])
-        # The drag along the element's flow (the world's x when there is next to none); the
-        # lift along the surface's normal, ahead when the flow comes straight at the surface.
-        flow2 = xp.sum(flow * flow, -1)
+        # The drag along the flow the element meets, its own downwash with it (the world's x
+        # when there is next to none); the lift square to that flow across the span, on the side
+        # of the surface's normal. So the downwash of a wing turns some of its lift into drag:
+        # the induced drag.
+        met = f3(up) * effective[..., 1:2] + f3(forward) * effective[..., 2:3] - f3(left) * effective[..., 0:1]
+        met2 = xp.sum(effective * effective, -1)
         x_axis = xp.array([1.0, 0.0, 0.0])
-        drag_dir = xp.where((flow2 < 0.0001)[..., None], x_axis, flow / xp.sqrt(xp.where(flow2 < 0.0001, 1.0, flow2))[..., None])
-        on_plane = drag_dir - f3(up) * xp.sum(drag_dir * f3(up), -1)[..., None]
-        lift_dir = xp.where((xp.sum(on_plane * on_plane, -1) < 0.0001)[..., None], f3(forward), f3(up))
-        q = 0.5 * self.density[..., None] * xp.sum(effective * effective, -1)
+        drag_dir = xp.where((met2 < 0.0001)[..., None], x_axis, met / xp.sqrt(xp.where(met2 < 0.0001, 1.0, met2))[..., None])
+        across = xp.sqrt(effective[..., 1] ** 2 + effective[..., 2] ** 2)
+        safe = xp.where(across < 0.01, 1.0, across)
+        side = xp.where(effective[..., 2] <= 0.0, 1.0, -1.0)
+        lift_dir = (f3(forward) * (effective[..., 1] / safe)[..., None] - f3(up) * (effective[..., 2] / safe)[..., None]) * side[..., None]
+        lift_dir = xp.where((across < 0.01)[..., None], f3(up) + lift_dir * 0.0, lift_dir)
+        q = 0.5 * self.density[..., None] * met2
         force = lift_dir * (cl * q * self.e_area)[..., None] + drag_dir * (cd * q * self.e_area)[..., None]
         if bool(self.added_mass.any()) and dt > 0.0:
             # A force against a change of the flow. The C# adds it, which it has in the

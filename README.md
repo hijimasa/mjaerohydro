@@ -1,11 +1,14 @@
 # mjaerohydro
 
+[日本語](README.ja.md)
+
 Aerodynamic surfaces, buoyancy and the water's resistance for robots in [MuJoCo](https://mujoco.org),
 for many environments at once.
 
 - **Wings and fins**: lift, drag and stall after Khan and Nahon (2015), in one piece or in blade
-  elements along the span, with induced velocity (Prandtl, momentum, simple wake) and unsteady
-  effects (Wagner lag, added mass). In air, in water, or by where the water's surface is.
+  elements along the span. A wing in elements is a lifting line (Prandtl): its downwash, the fall
+  of the lift towards the tips and the induced drag come out of it. Unsteady effects (Wagner lag,
+  added mass). In air, in water, or by where the water's surface is.
 - **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
   water; level water or waves; wind and current.
 - **The water's resistance**: friction (ITTC 1957), pressure and suction drag, slamming, and the
@@ -18,12 +21,18 @@ to the MJCF. These are *not* MuJoCo's built-in fluid forces (the ellipsoid model
 `<option density viscosity>`), and they do not need them: the forces are worked out here and written
 to `xfrc_applied`.
 
+| Wings | Water |
+|---|---|
+| ![A glider beside the same body without wings](docs/aero.gif) | ![Shapes of different densities dropped into water](docs/hydro.gif) |
+| Thrown level at 12 m/s from 30 m: with wings (white) it glides 96 m in 7 s and is still 20 m up; without (red) it is on the ground after 3 s. [examples/glider.py](examples/glider.py) | Densities of 0.3, 0.6, 0.9 and 2 of the water's: the lighter, the higher it floats, the last sinks; a current of 0.15 m/s carries the floating ones along. [examples/floating.py](examples/floating.py) |
+
 ## Status
 
 | Part | State |
 |---|---|
-| The models (`aero.py`, `water.py`, `buoyancy.py`) | agree with a C++ implementation of the same to 1e-14 (aerodynamics) and within 1e-9 (water) |
-| MuJoCo on the CPU (`mujoco.py`) | a boat and a glider move as in the simulator that C++ runs in, 5e-14 m and 7e-13 m apart |
+| The models (`aero.py`, `water.py`, `buoyancy.py`) | agree with a C++ implementation of the same to 1e-14 (aerodynamics, but for the lifting line) and within 1e-9 (water) |
+| The lifting line | agrees with the theory: an elliptic wing's lift, downwash and induced drag within 2 %, a rectangular wing's within 1 % of Glauert's figures (48 elements; 6 elements: 2 % and 3 %) |
+| MuJoCo on the CPU (`mujoco.py`) | a boat on waves moves as in the simulator that C++ runs in, 3e-14 m apart after 8 s |
 | mjlab (`mjlab.py`) | **experimental: never run against mjlab.** Written from mjlab 1.6.0's source; tried only on a stand-in (below) |
 | GPU | not run. torch on the CPU is |
 
@@ -40,7 +49,7 @@ Python 3.10 or later.
 ## Use
 
 ```xml
-<body name="glider" pos="0 0 100">
+<body name="glider" pos="0 0 20">
   <freejoint/>
   <geom name="hull" type="box" size="0.4 0.1 0.05" mass="2"/>
   <site name="wing" pos="0.05 0 0.03"/>            <!-- x: the chord, ahead; y: the span, to the left; z: the normal -->
@@ -58,7 +67,7 @@ model = mujoco.MjModel.from_xml_path("glider.xml")
 data = mujoco.MjData(model)
 fluids = MujocoFluids(
     model,
-    surfaces=[Surface(site="wing", chord=0.3, span=1.6, zero_lift_aoa=-3.0, fluid_medium=AIR, num_elements=6),
+    surfaces=[Surface(site="wing", chord=0.3, span=1.6, zero_lift_aoa=-3.0, fluid_medium=AIR),
               Surface(site="tail", chord=0.15, span=0.5, fluid_medium=AIR),
               Surface(site="fin", chord=0.15, span=0.3, fluid_medium=AIR)],
     floats=[Float(geom="hull", density=0.4, hydrodynamic=True)],
@@ -66,12 +75,12 @@ fluids = MujocoFluids(
 print(fluids.notes)             # what was left out, and why
 
 mujoco.mj_forward(model, data)
-for _ in range(5000):
+for _ in range(10000):
     fluids.apply(data)          # before every mj_step: adds to xfrc_applied (and takes its last addition out)
     mujoco.mj_step(model, data)
 ```
 
-This one glides down from 100 m, lands on the water and floats.
+This one glides down from 20 m, lands on the water and floats.
 
 ### `Surface`: a wing or a fin
 
@@ -89,8 +98,8 @@ turn it from there.
 | `fluid_medium` | `AUTO` | `AIR`, `WATER`, or `AUTO`: by how far the surface is under the water's surface |
 | `air_density`, `water_density` | 1.225, 1027 | [kg/m3] |
 | `flap_fraction`, `max_flap_angle` | 0, 50 | the flap's share of the chord; moved with `fluids.fluids.set_flap_angle(radians)` |
-| `num_elements` | 1 | above 1: blade elements along the span, each meeting the flow of its own place |
-| `induced_velocity_model` | `PRANDTL` | `NONE`, `PRANDTL` (wings), `MOMENTUM` (rotors), `SIMPLE_WAKE` (flapping) |
+| `num_elements` | 1 | above 1: blade elements along the span, each meeting the flow of its own place (a rolling wing is damped, a yawing one rolls) |
+| `induced_velocity_model` | `PRANDTL` | of the elements. `PRANDTL`: a lifting line, for a wing (the site at the middle of the span). `SIMPLE_WAKE`: the same, its downwash 0.15 s behind. `NONE`: no downwash; the lift slope is the finite wing's, as in one piece. `MOMENTUM`: momentum theory, for a rotor |
 | `taper_ratio`, `twist_root`, `twist_tip` | 1, 0, 0 | of the blade elements; twist in [deg] |
 | `enable_unsteady_effects` | `False` | with `enable_wagner_lag`, `wagner_time_constant`, `enable_added_mass`, `added_mass_coefficient` |
 
@@ -177,6 +186,19 @@ place of what other terms wrote for the same bodies.
 - A surface on `AUTO` that hits the water fast meets 800 times the density from one step to the next;
   expect the simulation to need small steps there.
 - A capsule or an ellipsoid cannot be a `Float` (it is left out, with a note).
+- A wing in one piece has the finite wing's lift slope and induced drag from formulas of the aspect
+  ratio; in elements with `PRANDTL` they come from the lifting line (section lift slope, horseshoe
+  vortices). The two agree within a few per cent in steady level flight. Six elements are enough.
+- `MOMENTUM` (rotors) has not been checked against anything but the C++ it was ported from.
+
+## Examples
+
+```bash
+python3 examples/glider.py                                   # prints where the glider is
+python3 examples/floating.py
+MUJOCO_GL=egl python3 examples/glider.py --gif docs/aero.gif # the pictures above (needs Pillow)
+MUJOCO_GL=egl python3 examples/floating.py --gif docs/hydro.gif
+```
 
 ## Tests
 

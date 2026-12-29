@@ -1,0 +1,206 @@
+# mjaerohydro
+
+[English](README.md)
+
+[MuJoCo](https://mujoco.org) 上のロボットに、翼の空気力・浮力・水の抵抗を加えるための Python パッケージです。
+多数の環境をまとめて計算できます。
+
+- **翼・フィン**: Khan and Nahon (2015) による揚力・抗力・失速のモデル。1 枚の面としても、翼幅方向の翼素
+  （blade element）に分けても計算できます。翼素に分けた翼は揚力線（Prandtl）として解き、吹き下ろし、
+  翼端に向かう揚力の減少、誘導抗力がそこから出てきます。非定常効果（Wagner の遅れ、付加質量）も扱えます。
+  媒質は空気・水・水面の位置による自動切り替えから選べます。
+- **浮く・沈む**: geom を 8 個のボクセルに分け、それぞれが水に浸かった分だけ押し上げます。
+  水面は平らな水面と波のどちらも使え、風と水流も与えられます。
+- **水の抵抗**: 摩擦抵抗（ITTC 1957）、圧力抵抗・吸引抵抗、スラミング、水面より上の部分にかかる空気抵抗。
+- **バッチ計算**: すべての配列は先頭の次元が環境です。同じコードが numpy と torch（CPU / GPU）で動きます。
+
+翼や浮体は、モデルが持っている site・geom・body の名前で指定します。MJCF に追加する要素はありません。
+MuJoCo 組み込みの流体力（`<option density viscosity>` の楕円体モデル）とは別のもので、それを必要としません。
+力はこのパッケージで計算し、`xfrc_applied` に書き込みます。
+
+| 翼 | 水 |
+|---|---|
+| ![翼のあるグライダーと、翼のない同じ機体](docs/aero.gif) | ![密度の違う物体を水に落とす](docs/hydro.gif) |
+| 高さ 30 m から水平に 12 m/s で投げたところ。翼あり（白）は 7 秒で 96 m 滑空してまだ高さ 20 m、翼なし（赤）は 3 秒で地面に落ちます。[examples/glider.py](examples/glider.py) | 水に対する密度が 0.3・0.6・0.9・2 の物体。軽いものほど高く浮き、最後のものは沈みます。浮いているものは 0.15 m/s の水流で流されます。[examples/floating.py](examples/floating.py) |
+
+## 現状
+
+| 部分 | 状態 |
+|---|---|
+| モデル本体（`aero.py`、`water.py`、`buoyancy.py`） | 同じモデルの C++ 実装と、空気力（揚力線を除く）は 1e-14、水は 1e-9 以内で一致 |
+| 揚力線 | 理論と一致：楕円翼の揚力・吹き下ろし・誘導抗力が 2 % 以内、矩形翼が Glauert の値の 1 % 以内（翼素 48 個。6 個では 2 % と 3 %） |
+| CPU 上の MuJoCo（`mujoco.py`） | 波の上のボートが、その C++ を組み込んだシミュレータと 8 秒後に 3e-14 m の差で同じ動きをする |
+| mjlab（`mjlab.py`） | **実験的：mjlab 本体では一度も動かしていません。** mjlab 1.6.0 のソースを読んで書いたもので、代役（後述）でのみ確認 |
+| GPU | 未実行。CPU 上の torch では実行済み |
+
+## インストール
+
+```bash
+git clone https://github.com/hijimasa/mjaerohydro && cd mjaerohydro
+pip install -e .                     # numpy のみ
+pip install -e ".[torch,mujoco,test]"
+```
+
+Python 3.10 以降が必要です。
+
+## 使い方
+
+```xml
+<body name="glider" pos="0 0 20">
+  <freejoint/>
+  <geom name="hull" type="box" size="0.4 0.1 0.05" mass="2"/>
+  <site name="wing" pos="0.05 0 0.03"/>            <!-- x: 翼弦（前）、y: 翼幅（左）、z: 法線 -->
+  <site name="tail" pos="-0.4 0 0.03"/>
+  <site name="fin" pos="-0.4 0 0.1" euler="90 0 0"/>
+</body>
+```
+
+```python
+import mujoco
+from mjaerohydro import AIR, Float, Surface, Water
+from mjaerohydro.mujoco import MujocoFluids
+
+model = mujoco.MjModel.from_xml_path("glider.xml")
+data = mujoco.MjData(model)
+fluids = MujocoFluids(
+    model,
+    surfaces=[Surface(site="wing", chord=0.3, span=1.6, zero_lift_aoa=-3.0, fluid_medium=AIR),
+              Surface(site="tail", chord=0.15, span=0.5, fluid_medium=AIR),
+              Surface(site="fin", chord=0.15, span=0.3, fluid_medium=AIR)],
+    floats=[Float(geom="hull", density=0.4, hydrodynamic=True)],
+    water=Water(0.0), wind=(3.0, 0.0, 0.0), current=(0.2, 0.0, 0.0))
+print(fluids.notes)             # 除外されたものと、その理由
+
+mujoco.mj_forward(model, data)
+for _ in range(10000):
+    fluids.apply(data)          # 毎回 mj_step の前に呼ぶ：xfrc_applied に加える（前回加えた分は取り除く）
+    mujoco.mj_step(model, data)
+```
+
+この例の機体は高さ 20 m から滑空し、着水して浮かびます。
+
+### `Surface`：翼・フィン
+
+`site`・`geom`・`body` のいずれか 1 つに取り付けます。その座標系がそのまま翼の座標系になります
+（x が前方で翼弦方向、y が左で翼幅方向、z が上で法線方向）。`origin_xyz` と `origin_quat` で、
+そこからずらしたり回したりできます。
+
+| | 既定値 | |
+|---|---|---|
+| `chord`、`span` | 1、1 | [m]。アスペクト比は span / chord（`auto_aspect_ratio=False` にすると `aspect_ratio` を使う） |
+| `lift_slope` | 6.28 | 翼型の揚力傾斜 [1/rad]。アスペクト比で補正される |
+| `zero_lift_aoa` | 0 | ゼロ揚力角 [deg] |
+| `stall_angle_high_air`、`_low_air`、`_high_water`、`_low_water` | 15、-15、12、-12 | 失速角 [deg] |
+| `skin_friction_air`、`_water` | 0.02、0.01 | 表面摩擦係数 |
+| `fluid_medium` | `AUTO` | `AIR`、`WATER`、または `AUTO`（翼が水面下にどれだけあるかで決める） |
+| `air_density`、`water_density` | 1.225、1027 | [kg/m3] |
+| `flap_fraction`、`max_flap_angle` | 0、50 | 翼弦に占めるフラップの割合。`fluids.fluids.set_flap_angle(ラジアン)` で動かす |
+| `num_elements` | 1 | 2 以上で翼幅方向の翼素に分け、それぞれの位置の流れで計算する（ロールする翼には減衰がかかり、ヨーする翼はロールする） |
+| `induced_velocity_model` | `PRANDTL` | 翼素の誘導速度。`PRANDTL`：揚力線。翼用（site は翼幅の中央に置く）。`SIMPLE_WAKE`：同じ揚力線で、吹き下ろしが 0.15 s 遅れる。`NONE`：吹き下ろしなし。揚力傾斜は 1 枚の面と同じ有限翼の値。`MOMENTUM`：運動量理論。ロータ用 |
+| `taper_ratio`、`twist_root`、`twist_tip` | 1、0、0 | 翼素のテーパ比とねじり [deg] |
+| `enable_unsteady_effects` | `False` | 関連：`enable_wagner_lag`、`wagner_time_constant`、`enable_added_mass`、`added_mass_coefficient` |
+
+### `Float`：浮く・沈む形状
+
+形状は、名前を指定した `geom`、または指定した `body` の最初の geom のものです。
+box・sphere・cylinder・mesh が使えます。完全に水没したときに押しのける体積は次のように決まります。
+
+| `mode` | |
+|---|---|
+| `FROM_DENSITY`（既定） | body の質量 / (1000 × `density`)。`density` は水に対する body の密度で、1 なら浮きも沈みもしない |
+| `FROM_GEOMETRY` | geom 自身の体積 |
+| `EXPLICIT` | `explicit_volume` [m3] |
+
+力を受けるのは、その geom が付いている body と、そこに固定された body です。水中では減衰もかかります
+（完全に水没した状態で 1 /s）。`hydrodynamic=True` で水の抵抗が加わり、係数は `hydro=Hydro(...)` で指定します
+（圧力抵抗の `c_pd1`・`c_pd2`・`f_p`、吸引抵抗の `c_sd1`・`c_sd2`・`f_s`、`slamming_power`、
+`max_acceleration`、`slamming_multiplier`、`air_resistance_coefficient`、および
+`enable_viscous_resistance` / `_pressure_drag` / `_slamming_force` / `_air_resistance`）。
+
+### `Water`、風、水流
+
+`Water(level, Waves(...), Extent(...))` で水面を作ります。波は原点のまわりに並んだ 100 m 四方の格子で、
+格子の頂点が上下します（`Waves(height=0.2, speed=1.0, noise_strength=0.1)`）。`Waves(enabled=False)` で
+平らな水面になります。既定では水は幅 1000 m・深さ 8 m の箱で、その中に届いたものだけが水中として扱われます。
+`Extent(bounded=False)` にすると、横にも底にも限りのない水になります。
+
+`wind` と `current` は空気と水そのものの速度 [m/s] で、場所によらず一様です。
+`fluids.fluids.wind`、`.current`、`.water` はいつでも書き換えられます。
+
+### `Settings`
+
+| | 既定値 | |
+|---|---|---|
+| `aerodynamics_dt`、`hydrodynamics_dt` | 0.02 | [s] 空気力と水の抵抗を計算し直す間隔。その間は値を保持する。浮力は毎ステップ計算する |
+| `water_density` | 1.0 | 浮力に使う水の密度（真水に対する比） |
+
+## 多数の環境
+
+`RobotFluids` は、シミュレータに依存しない同じ計算です。body の状態を MuJoCo と同じ名前の配列
+（`xpos`、`xmat`、`xipos`、`ximat`、`subtree_com`、`cvel`、先頭の次元が環境）で受け取り、
+`xfrc_applied` に入れる `(num_envs, nbody, 6)` を返します。`mujoco.build()` がモデルから作ります。
+
+```python
+import torch
+from mjaerohydro import TorchBackend
+from mjaerohydro.mujoco import build
+
+backend = TorchBackend("cuda", torch.float32)     # 状態も同じデバイス・同じ dtype にする
+fluids, notes = build(model, surfaces, floats, num_envs=4096, backend=backend, water=Water(0.0))
+wrench = fluids.wrench(state, time)      # 毎ステップの前に 1 回
+fluids.reset(env_ids)                    # 環境をやり直すとき
+```
+
+環境ごとに変えられるのは、状態・時刻・風・水流・水位です。質量と形状は全環境で共通です。
+
+### mjlab（実験的）
+
+```python
+from mjaerohydro.mjlab import fluid_events
+cfg.events.update(fluid_events(entity="robot", surfaces=[...], floats=[...], water=Water(0.0)))
+```
+
+名前はエンティティ内の名前で指定します（`"robot/wing"` ではなく `"wing"`）。
+
+mjlab 本体では一度も動かしていません。mjlab をインストールできない計算機で書いたためです。
+確認できているのは、mjlab の `Simulation` の代役（MuJoCo 自身の状態を torch のテンソルとして持たせたもの、
+3 環境、途中で 1 回リセット）の上での `MjlabFluids` で、力は倍精度で CPU 側と 4e-7 以内で一致します。
+mjlab は単精度で動くので、その場合の差はボートで力の 1e-3、グライダーで 3e-5 まででした。
+確認できていないのは、mjlab 自体の名前の使い方と、`"step"` モードのイベントが正しい置き場所かどうかです。
+最初に動かすときには、何か直す必要が出ると考えてください。
+
+mjlab の仕組み上、力は環境の 1 ステップに 1 回だけ計算され、その間の物理ステップでは同じ値が使われます。
+浮力も同様です（軽い物体は上下動が大きくなることがあります）。また、同じ body に対して他の項が
+`xfrc_applied` に書いた値は上書きされます。
+
+## 知っておくとよいこと
+
+- 1 環境の計算時間は、1000 環境とあまり変わりません。numpy でロボット 1 台が 1 ステップ 0.2〜0.6 ms、
+  翼 4 枚の 4096 環境が 0.37 s です（torch の単精度で 0.12 s、ノート PC の CPU）。
+- 水の抵抗は、ボクセルの運動方向と水面の法線のなす角の余弦の平方根を使います。ボクセルが上昇から下降に
+  変わるところでは、最後の桁の違いに敏感です。これはモデルの性質です。
+- `AUTO` の翼が速い速度で水に入ると、1 ステップの間に密度が 800 倍になります。その場面では小さい
+  時間刻みが必要です。
+- capsule と ellipsoid は `Float` にできません（理由を `notes` に出して除外します）。
+- 1 枚の面の翼は、有限翼の揚力傾斜と誘導抗力をアスペクト比の式から求めます。翼素＋`PRANDTL` では
+  揚力線（翼型の揚力傾斜と馬蹄渦）から求めます。定常水平飛行では両者は数 % 以内で一致します。
+  翼素は 6 個で十分です。
+- `MOMENTUM`（ロータ）は、移植元の C++ との一致以外には検証していません。
+
+## 例
+
+```bash
+python3 examples/glider.py                                   # グライダーの位置を表示
+python3 examples/floating.py
+MUJOCO_GL=egl python3 examples/glider.py --gif docs/aero.gif # 上の動画を作る（Pillow が必要）
+MUJOCO_GL=egl python3 examples/floating.py --gif docs/hydro.gif
+```
+
+## テスト
+
+`python3 -m pytest -q` で実行します。何を何と比べているかは [tests/README.md](tests/README.md) にあります。
+
+## ライセンス
+
+Apache-2.0、Copyright 2026 Masaaki Hijikata (hijimasa)。モデルは先行する著作物の移植で、
+それらとそのライセンスは [NOTICE](NOTICE) に記載しています。

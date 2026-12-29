@@ -79,7 +79,7 @@ def test_surfaces_of_different_kinds_on_one_robot(backend, group):
     close(got, want)
 
 
-@pytest.mark.parametrize("name", ["quasi_steady_swinging", "elements_simple_wake_unsteady", "elements_auto_medium"])
+@pytest.mark.parametrize("name", ["quasi_steady_swinging", "elements_none_unsteady", "elements_momentum_unsteady"])
 def test_reset_starts_an_environment_afresh(backend, name):
     case = CASES[name]
     runs = [[run] for run in case["runs"]]
