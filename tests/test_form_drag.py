@@ -270,10 +270,10 @@ def test_a_body_that_only_turns_is_rubbed_too():
 
 
 def test_the_wind_pushes_what_is_above_the_water():
-    # Half out of the water in a wind of 10 m/s: the air on the upper half and the water on
-    # the lower one, on the same area with the same cd, meet at
-    # u = 10 / (1 + sqrt(1000 / 1.225)). (A slab: a cube of half the water's density does
-    # not float upright.)
+    # Half out of the water in a wind: the air on the upper half and the water on the lower
+    # one, on the same area with the same cd, meet at u = wind / (1 + sqrt(1000 / 1.225)).
+    # (A slab: a cube of half the water's density does not float upright. And a wind of
+    # 3 m/s: at 0.1 m/s it makes next to no waves, at 0.3 m/s they would hold it back.)
     model = body(mass=4e6, inertia="3e4 3e4 3e4")  # (heavy enough to stay at rest)
     model.opt.gravity[:] = 0.0
     fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL, wind=(10.0, 0.0, 0.0))
@@ -282,13 +282,13 @@ def test_the_wind_pushes_what_is_above_the_water():
     fluids.apply(data)
     np.testing.assert_allclose(data.xfrc_applied[1][0], 0.5 * 1.225 * 1.05 * 0.02 * 100.0, rtol=1e-4)  # at rest: 1.29 N
     model = body('type="box" size="0.3 0.3 0.05"', mass=18.0, inertia="0.555 0.555 1.08")
-    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL, wind=(10.0, 0.0, 0.0))
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL, wind=(3.0, 0.0, 0.0))
     data = mujoco.MjData(model)
     mujoco.mj_forward(model, data)
     for _ in range(30000):
         fluids.apply(data)
         mujoco.mj_step(model, data)
-    assert abs(data.qvel[0] / (10.0 / (1 + math.sqrt(1000 / 1.225))) - 1) < 1e-3
+    assert abs(data.qvel[0] / (3.0 / (1 + math.sqrt(1000 / 1.225))) - 1) < 3e-3
 
 
 def j0(x):
@@ -370,3 +370,66 @@ def test_a_bobbing_and_a_rocking_slab_come_to_rest():
     swing = np.array(swing)
     assert swing[:500].max(axis=0)[0] > 0.02 and swing[:500].max(axis=0)[1] > 0.02  # it did swing
     assert swing[4000:].max(axis=0)[0] < 2e-4 and swing[4000:].max(axis=0)[1] < 2e-3
+
+
+def wake_of(kind, size, z, speed, course=(1.0, 0.0, 0.0), turned=None):
+    from mjaerohydro import FROM_GEOMETRY
+
+    bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=kind, size=size), mode=FROM_GEOMETRY)])
+    where = np.array([[[0.0, 0.0, z]]])
+    attitude = (np.eye(3) if turned is None else turned)[None, None]
+    force, torque = bodies.wave_resistance(where, attitude, where, np.array([[course]], dtype=float) * speed, 0.0)
+    return force[0, 0], torque[0, 0], bodies
+
+
+def michell(length, beam, draught, speed, n=200000):
+    """Michell's integral of a hull that is a box (with its beam's own interference)."""
+    k0 = 9.81 / speed ** 2
+    u = (np.arange(n) + 0.5) * 8.0 / n
+    lam = np.cosh(u)
+    kx, ky, k = k0 * lam, k0 * lam * np.sinh(u), k0 * lam * lam
+    size = length * beam * (1 - np.exp(-k * draught)) * np.sinc(kx * length / 2 / np.pi) * np.sinc(ky * beam / 2 / np.pi)
+    return 1000 * k0 ** 2 * speed ** 2 / np.pi * np.sum(size * size) * 8.0 / n
+
+
+@pytest.mark.parametrize("speed", [1.0, 2.0, 2.5, 4.0, 6.0])
+def test_the_wave_resistance_of_a_hull_is_michells(speed):
+    # 4 x 1 m, 0.5 m deep (a box of 1 m, half under), with the water it takes along its course.
+    force, torque, bodies = wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed)
+    pushed = 1 + float(bodies.taken_along[0, 0]) / 4.0
+    np.testing.assert_allclose(force, [-michell(4.0, 1.0, 0.5, speed) * pushed ** 2, 0.0, 0.0], rtol=2e-4, atol=1e-9)
+    np.testing.assert_allclose(torque, [0.0, -0.25 * force[0], 0.0], atol=1e-9)  # at the middle of what is under
+
+
+def test_the_wave_resistance_has_humps_and_hollows():
+    # The bow's waves and the stern's meet: at a Froude number of 0.32 they add, at 0.40 less.
+    hump, hollow = (-wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed)[0][0] for speed in (2.0, 2.5))
+    assert hump > 1.5 * hollow > 0.0
+
+
+def test_the_wave_resistance_of_a_sphere_far_under_is_havelocks():
+    # A sphere of 0.5 m, 1.5 m under: a doublet of U a3 / 2,
+    # R = 16 pi rho k0^4 M^2 x the integral of sec^5 theta e^(-2 k0 f sec^2 theta).
+    theta = (np.arange(200000) + 0.5) * (math.pi / 2) / 200000
+    for speed, close in ((3.0, 0.02), (5.0, 0.01)):
+        k0 = 9.81 / speed ** 2
+        doublet = speed * 0.125 / 2
+        havelock = 16 * math.pi * 1000 * k0 ** 4 * doublet ** 2 * np.sum(np.cos(theta) ** -5 * np.exp(-2 * k0 * 1.5 / np.cos(theta) ** 2)) * (math.pi / 2) / 200000
+        force, _, _ = wake_of(SPHERE, (0.5, 0.0, 0.0), -1.5, speed)
+        assert abs(-force[0] / havelock - 1) < close
+    # Ten times as deep: none to speak of.
+    assert abs(wake_of(SPHERE, (0.5, 0.0, 0.0), -15.0, 3.0)[0][0]) < 1e-6
+
+
+def test_the_wave_resistance_is_against_the_course_whatever_it_is():
+    along = wake_of(BOX, (4.0, 1.0, 1.0), 0.0, 2.0)[0]
+    # The same hull turned a quarter, going along the world's y.
+    quarter = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    np.testing.assert_allclose(wake_of(BOX, (4.0, 1.0, 1.0), 0.0, 2.0, course=(0.0, 1.0, 0.0), turned=quarter)[0], [0.0, along[0], 0.0], atol=1e-9)
+    # Broadside it makes far more of a wake.
+    broadside = wake_of(BOX, (4.0, 1.0, 1.0), 0.0, 2.0, course=(0.0, 1.0, 0.0))[0]
+    assert broadside[1] < 2.0 * along[0] and abs(broadside[0]) < 1e-9
+    # At rest, out of the water: none, and nothing that is not a number.
+    for z, speed in ((0.0, 0.0), (5.0, 2.0)):
+        force, torque, _ = wake_of(BOX, (4.0, 1.0, 1.0), z, speed)
+        assert (force == 0.0).all() and (torque == 0.0).all()

@@ -11,7 +11,7 @@ for many environments at once.
   added mass). In air, in water, or by where the water's surface is.
 - **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
   water; level water or waves; wind and current.
-- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), the waves a bobbing or rocking body makes, friction on the wetted skin (ITTC 1957), and the
+- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), the waves a bobbing or rocking body makes and the wave resistance of one that goes along, friction on the wetted skin (ITTC 1957), and the
   air on what is above the water.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
   on a CPU or a GPU.
@@ -137,6 +137,14 @@ of what the motion lifts them by, and of J0(k r) for the distance r between them
 the body swings at by itself in that motion, k = w^2 / g, T its draught. The waves themselves are
 not drawn on the water and move nothing else.
 
+A body that goes along leaves a wake, and what the wake carries away is its wave resistance. It is
+Havelock's integral over the directions of the wake's waves (for a thin ship: Michell's), with the
+shape's voxels as far as they are under for the body's volume, and the body taken to push the
+water aside as one of 1 + c of its volume would, c being the water it takes along its course against
+its own volume. A hull's bow and stern waves meet, so the resistance has humps and hollows over
+the speed; a body far under makes none. It is worked out every `hydrodynamics_dt`, for the speed
+of the moment.
+
 What of the shape is above the water meets the air in the same way as the rest meets the water:
 the pressure on its faces, by the air's density and the motion through the air (against the wind).
 
@@ -211,7 +219,13 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   moves less than 1 mm after 10 s; without them it was 1.5 cm). Those waves are taken at the one
   frequency the body swings at by itself, with its waterplane in up to four patches: right for
   a body left to itself, rough for one that waves or a motor move at another frequency. The
-  waves of a body that goes along (a ship's wave resistance) or to and fro are not in it.
+  waves of a body that goes to and fro are not in it.
+- The wave resistance is the linear theory's, which is for slender hulls: a hull 4 x 1 m, 0.5 m
+  deep, has Michell's integral to 1e-4, a sphere far under Havelock's to 2 %. For a blunt shape
+  (a box as wide as it is long) it is too much - several times the pressure on its face at a
+  Froude number of 0.3 - and below a Froude number of 0.08 the sum over the wake's directions is
+  too coarse (the resistance is next to nothing there). It costs 0.3 ms for one robot and 0.45 s
+  for 4096 environments (two floats, numpy), every `hydrodynamics_dt`.
 - The water taken along is that of an ellipsoid of the shape's lengths with the shape's volume: a
   cube takes half its volume (measured: about 0.7), a thin square plate 0.64 of its side cubed
   (0.45). It is taken at the middle of what is under, without the water a long body takes along

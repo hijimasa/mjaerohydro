@@ -335,15 +335,19 @@ class RobotFluids:
         lifted = torque - xp.cross(arm, force)
         known = xp.stack([force[..., 0], force[..., 1], force[..., 2] - lay.gravity * (mass + xp.zeros((B, L))),
                           lifted[..., 0], lifted[..., 1], lifted[..., 2]], -1)
-        # The water's friction, every hydrodynamics_dt, held between.
+        # The water's friction (on 'hydrodynamic' floats) and the resistance of the waves a
+        # body makes as it goes along, every hydrodynamics_dt, held between.
         every = max(1, int(round(s.hydrodynamics_dt / lay.timestep)))
-        if self.steps % every == 0 and bool(floats.hydrodynamic.any()):
-            f, t = floats.friction(position, R, com, moving, turning, self.water, time[..., None], inside, 1000.0 * s.water_density, self.current)
-            fresh = (inside & floats.hydrodynamic)[..., None]
+        if self.steps % every == 0:
+            f, t = floats.wave_resistance(position, R, com, moving, self.water, time[..., None], inside, 1000.0 * s.water_density,
+                                          lay.gravity, self.current)
+            if bool(floats.hydrodynamic.any()):
+                rub = floats.friction(position, R, com, moving, turning, self.water, time[..., None], inside, 1000.0 * s.water_density, self.current)
+                f, t = f + rub[0], t + rub[1]
+            fresh = inside[..., None]
             self._resistance = {"force": xp.where(fresh, f, self._resistance["force"]), "torque": xp.where(fresh, t, self._resistance["torque"])}
-        wet = floats.hydrodynamic[..., None]
-        force = force + xp.where(wet, self._resistance["force"], 0.0)
-        torque = torque + xp.where(wet, self._resistance["torque"] + xp.cross(arm, self._resistance["force"]), 0.0)
+        force = force + self._resistance["force"]
+        torque = torque + self._resistance["torque"] + xp.cross(arm, self._resistance["force"])
         # The water's pressure on the shape's faces, the water it takes along, and the air above.
         rot = state["ximat"][:, self.float_group].reshape((B, L, G, 3, 3))
         turned = xp.stack([rot[..., 0, :], rot[..., 1, :], rot[..., 2, :]], -1)

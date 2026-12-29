@@ -31,6 +31,9 @@ DRAG_OF_A_BOX, DRAG_OF_A_SPHERE, DRAG_OF_A_CYLINDERS_END, DRAG_OF_A_CYLINDERS_SI
 # goes with the cube of the distance from the middle, sums as over the whole of it: at
 # 1 / (2 cbrt 4) of the size.
 DRAG_PLACE = 2.0 ** (1.0 / 3.0)
+# The directions of a wake's waves that are summed, and how far towards square to the course:
+# sec theta = cosh u, u up to WAKE_REACH (beyond it the waves are too short to matter).
+WAKE_DIRECTIONS, WAKE_REACH = 96, 4.0
 
 FROM_DENSITY, FROM_GEOMETRY, EXPLICIT = 0, 1, 2  # how much water a link displaces when all under
 BOX, SPHERE, CYLINDER, MESH = 0, 1, 2, 3
@@ -275,6 +278,9 @@ class FloatingBodies:
         self.hydrodynamic = flag(lambda s: s.hydrodynamic)
         self.drag_areas = xp.array([drag_areas(s) for s in self.specs])  # (L, 3)
         self.skin = xp.array([skin_areas(s) for s in self.specs])  # (L, 3)
+        self.voxel_size = xp.array([list(s.voxel_size) for s in self.specs])  # (L, 3), along the link's axes
+        u = (np.arange(WAKE_DIRECTIONS) + 0.5) * WAKE_REACH / WAKE_DIRECTIONS  # the wake's directions, sec theta = cosh u
+        self.wake_cosh, self.wake_sinh, self.wake_weight = xp.array(np.cosh(u)), xp.array(np.sinh(u)), xp.array(np.full(len(u), WAKE_REACH / WAKE_DIRECTIONS))
         self.taken_along = xp.array([water_taken_along(s) for s in self.specs])  # (L, 3)
         voxels = np.array([[list(s.voxels[i]) if i < len(s.voxels) else [0.0, 0.0, 0.0] for i in range(V)] for s in self.specs])
         middle = voxels.sum(1) / np.maximum([len(s.voxels) for s in self.specs], 1)[:, None]
@@ -442,6 +448,81 @@ class FloatingBodies:
             force = xp.sum(shape_axes[:, :, None, :, :] * force[..., None, :], -1)
             force = xp.where(xp.isfinite(xp.sum(force, -1))[..., None], force, 0.0)
             return xp.sum(force, 2), xp.sum(xp.cross(arm, force), 2)
+
+    def wave_resistance(self, link_position, R, centre_of_mass, velocity, water, time=0.0, in_water=None, water_density=1000.0,
+                        gravity=9.81, current=(0.0, 0.0, 0.0)):
+        """The resistance of the waves a body makes as it goes along: the force and the
+        torque about the centre of mass, (B, L, 3) each.
+
+        A body going steadily at U leaves a wake of waves that stand still to it: of all
+        directions theta to its course, with the numbers k = k0 sec^2 theta, k0 = g / U^2.
+        What they carry away is its resistance (Havelock; for a thin ship this is Michell's
+        integral):
+            R = rho k0^2 U^2 / (2 pi) x the integral over theta of |P|^2 sec^3 theta,
+            P = i cos theta (1 + c) x the sum over the body's volume of
+                e^(k z + i k (x cos theta + y sin theta)) k dV,
+        z down from the water's surface, x along the course; c is the water the body takes
+        along its course, against its own volume (a blunt body pushes the water aside as a
+        body of 1 + c of its volume would: a sphere far under is exactly its doublet so).
+        The volume is the shape's voxels as far as they are under, each a box. The waves of
+        the bow and of the stern meet, which makes the humps and hollows over the speed.
+
+        For a steady course: a body that speeds up or turns has, for the time, the wake of
+        the speed it has. velocity: of the centre of mass. in_water: presence()'s word.
+        """
+        xp = self.xp
+        B, L, V = self.num_envs, self.L, self.V
+        with xp.errstate():
+            current = xp.zeros((B, 1, 3)) + xp.array(current).reshape((-1, 1, 3))
+            points, under, _, standing = self._voxels(link_position, R, water, time)
+            level, _ = _sample(xp, water, points, time)
+            live = self.voxel_valid & standing[..., None] & (under > 0.0)
+            if in_water is not None:
+                live = live & in_water[..., None]
+            through = velocity - current
+            flat = xp.stack([through[..., 0], through[..., 1], through[..., 0] * 0.0], -1)
+            U = xp.sqrt(xp.sum(flat * flat, -1))
+            going = (U > 1e-3) & (gravity > 0.0)
+            safe_U = xp.where(going, U, 1.0)
+            e = flat / safe_U[..., None]  # the course, and what is square to it
+            n = xp.stack([-e[..., 1], e[..., 0], e[..., 0] * 0.0], -1)
+            k0 = gravity / (safe_U * safe_U)
+            # Each voxel: a box of the link's axes; how far it reaches along the course and across.
+            size = self.voxel_size
+            reach = lambda d: 0.5 * xp.sum(xp.abs(xp.sum(R * d[..., :, None], -2)) * size, -1)
+            half_x, half_y = reach(e)[..., None, None], reach(n)[..., None, None]
+            tall = self.extent_along(R[..., 2, :]) * NORMALIZED_VOXEL
+            safe_tall = xp.where(tall > 0.0, tall, 1.0)[..., None]
+            count = xp.where(self.voxel_count > 0.0, self.voxel_count, 1.0)
+            column = xp.where(live, (self.geometric_volume / count)[..., None] / safe_tall, 0.0)[..., None]  # [m2], seen from above
+            top = xp.maximum(level - points[..., 2] - safe_tall / 2, 0.0)[..., None]  # how far under the voxel begins
+            bottom = xp.maximum(level - points[..., 2] + safe_tall / 2, 0.0)[..., None]  # and ends
+            out = points - link_position[:, :, None, :]
+            x, y = xp.sum(out * e[:, :, None, :], -1)[..., None], xp.sum(out * n[:, :, None, :], -1)[..., None]
+            # theta by u, sec theta = cosh u: the integral of |P|^2 sec^3 over theta is that of
+            # |sum|^2 over u, on both sides of the course.
+            lam, tan = self.wake_cosh, self.wake_sinh  # (N,)
+            kx = k0[..., None, None] * lam  # k cos theta
+            ky = kx * tan  # k sin theta
+            k = kx * lam
+            sinc = lambda v: xp.sin(v) / xp.where(xp.abs(v) > 1e-9, v, 1.0) + xp.where(xp.abs(v) > 1e-9, 0.0, 1.0)
+            size_of = column * (xp.exp(-k * top) - xp.exp(-k * bottom)) * sinc(kx * half_x)
+            total = 0.0
+            for side in (1.0, -1.0):
+                across = size_of * sinc(ky * half_y)
+                phase = kx * x + side * ky * y
+                total = total + xp.sum(across * xp.cos(phase), 2) ** 2 + xp.sum(across * xp.sin(phase), 2) ** 2
+            integral = xp.sum(total * self.wake_weight, -1)
+            # The water taken along the course, against the shape's volume.
+            along = xp.sum(xp.sum(R * e[..., :, None], -2)[..., None, :] * self.axes, -1)  # the course along the shape's axes
+            volume = xp.where(self.geometric_volume > 0.0, self.geometric_volume, 1.0)
+            pushed = 1.0 + xp.sum(along * along * self.taken_along, -1) / volume
+            size = water_density * k0 * k0 * U * U / (2.0 * math.pi) * pushed * pushed * integral
+            size = xp.where(going & xp.isfinite(size), size, 0.0)
+            force = -e * size[..., None]
+            share = xp.sum(xp.where(live, under, 0.0), -1)
+            middle = xp.sum(points * xp.where(live, under, 0.0)[..., None], 2) / xp.where(share > 0.0, share, 1.0)[..., None]
+            return force, xp.cross(middle - centre_of_mass, force)
 
     def wave_making(self, mass, inertia, taken, points, under, R, centre_of_mass, water_density, gravity):
         """What the waves a body makes hold of its motion: K, (B, L, 6, 6), on its velocity
