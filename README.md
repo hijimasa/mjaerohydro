@@ -174,6 +174,14 @@ to be in the water; `Extent(bounded=False)` is water without sides or bottom.
 | `aerodynamics_dt`, `hydrodynamics_dt` | 0.02 | [s] how often the aerodynamics and the water's resistance are worked out; held between. The buoyancy is worked out every step |
 | `aerodynamics_implicit` | `True` | the forces of the surfaces are their mean over the time they are held for, with the body giving way to them (below). `False`: those of the moment, an eighth of the work and as good in air, wrong in water |
 | `water_density` | 1.0 | of the buoyancy, against fresh water's |
+| `wave_resistance` | `True` | the resistance of the waves a float makes as it goes along. `False` saves the most work of all; a float then goes too fast by 3 % at a Froude number (speed / √(g length)) of 0.15 and by 10 to 20 % at 0.3 |
+| `wave_making` | `True` | the waves a float makes as it heaves, rolls and pitches. `False`: it bobs and rocks for longer (a slab dropped on the water still swings by 5 mm after 8 s, instead of lying still) |
+| `float_air_drag` | `True` | the air's pressure on what of a float is above the water. `False`: the wind does not move a float, and the air does not hold it back |
+
+The last three are there to save time where it is short: with all three off the floats' forces
+take 0.50 ms a step instead of 0.80 ms (one box in MuJoCo), and 35 ms instead of 73 ms for 4096
+environments (numpy; the wave resistance counted as a tenth of its 162 ms, for steps of 2 ms).
+The buoyancy, the pressure on the faces, the water taken along and the friction stay as they are.
 
 ## Many environments
 

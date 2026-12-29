@@ -692,7 +692,7 @@ class FloatingBodies:
         along = (wet.axes[:, :, None, :, :] * hold[..., None, :]) @ wet.axes_back[:, :, None, :, :]  # in the world, (B, L, V, 3, 3)
         return xp.sum(_transposed(xp, reads) @ (along @ reads), 2)
 
-    def pressure(self, wet, centre_of_mass, through, angular_velocity, water_density, blown):
+    def pressure(self, wet, centre_of_mass, through, angular_velocity, water_density, blown, air=True):
         """The pressure of the water and of the air on the shape's faces as it moves: on
         each pair of faces 1/2 rho cd A |u_n| u_n against u_n, what of the motion through the
         fluid is square to them, and along their normal. Taken for each voxel's part of the
@@ -702,7 +702,7 @@ class FloatingBodies:
         the air pushes with on a body at rest in the water, (B, L, 6): the force and the
         torque about the centre of mass are push - (K_water + K_air) (velocity, turning).
 
-        blown: the air's motion through the water, (B, 1, 3).
+        blown: the air's motion through the water, (B, 1, 3). air=False: the water alone.
         """
         xp = self.xp
         arm, moving = self._parts(wet, centre_of_mass, through, angular_velocity)
@@ -717,8 +717,10 @@ class FloatingBodies:
         dry = (xp.where(self.voxel_valid & wet.standing[..., None], 1.0 - wet.under, 0.0) / wet.count[..., None])[..., None]
         sound = lambda hold: xp.where(xp.isfinite(hold), hold, 0.0)
         own = xp.sum(wet.axes[:, :, None, :, :] * moving[..., :, None], -2)
-        in_air = xp.sum(wet.axes[:, :, None, :, :] * (moving - blown[:, :, None, :])[..., :, None], -2)
         K_water = self._held(xp, wet, sound(0.5 * water_density * areas * self._met(xp, own) * share), reads)
+        if not air:
+            return K_water, K_water * 0.0, K_water[..., 0] * 0.0
+        in_air = xp.sum(wet.axes[:, :, None, :, :] * (moving - blown[:, :, None, :])[..., :, None], -2)
         K_air = self._held(xp, wet, sound(0.5 * self.hydro["air_density"][:, None, None] * areas * self._met(xp, in_air) * dry), reads)
         push = (K_air[..., :, :3] @ (blown + xp.zeros((self.num_envs, self.L, 3)))[..., None])[..., 0]
         return K_water, K_air, push
@@ -813,7 +815,7 @@ class FloatingBodies:
         return K
 
     def resistance(self, body_mass, inertia, link_position, R, centre_of_mass, velocity, angular_velocity, water, time=0.0, dt=0.0,
-                   water_density=1000.0, current=(0.0, 0.0, 0.0), others=None, wind=(0.0, 0.0, 0.0), gravity=9.81, wet=None):
+                   water_density=1000.0, current=(0.0, 0.0, 0.0), others=None, wind=(0.0, 0.0, 0.0), gravity=9.81, wet=None, wave_making=True, air=True):
         """What the water and the air do to a shape that moves: the force and the torque
         about the centre of mass, (B, L, 3) each. In it:
 
@@ -838,6 +840,7 @@ class FloatingBodies:
         the body as far as it is known (its weight, the buoyancy), force and torque about the
         centre of mass, (B, L, 6) - for the first step, when it cannot yet be seen from the
         motion. wet: wetting() of this step, if it has been worked out already.
+        wave_making, air: False leaves the waves it makes, the air's pressure out.
         """
         xp, st = self.xp, self.state
         B, L = self.num_envs, self.L
@@ -845,7 +848,7 @@ class FloatingBodies:
             wet = wet or self.wetting(link_position, R, water, time)
             current = self._everywhere(xp, current)
             through = velocity - current
-            K_water, K_air, push = self.pressure(wet, centre_of_mass, through, angular_velocity, water_density, self._everywhere(xp, wind) - current)
+            K_water, K_air, push = self.pressure(wet, centre_of_mass, through, angular_velocity, water_density, self._everywhere(xp, wind) - current, air)
             K = K_water + K_air
             twist = xp.stack([through[..., k] for k in range(3)] + [angular_velocity[..., k] for k in range(3)], -1)
             mass = body_mass + xp.zeros((B, L))
@@ -859,7 +862,7 @@ class FloatingBodies:
                 gained = (M @ (twist - st["drag_twist"])[..., None])[..., 0] / dt
                 others = xp.where(st["drag_known"][..., None], gained - st["drag"], 0.0 if others is None else others)
                 taken, share = self.water_taken(wet, centre_of_mass, water_density)
-                if gravity > 0.0:
+                if wave_making and gravity > 0.0:
                     K = K + self.wave_making(wet, mass, inertia, taken, centre_of_mass, water_density, gravity)
                 # (Going deeper, the water newly taken along is given the body's motion; coming out, none is given back.)
                 before = xp.where((st["drag_known"] & (share >= st["share"]))[..., None, None], st["taken"], taken)

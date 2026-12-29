@@ -50,6 +50,10 @@ class Settings:
     aerodynamics_implicit: bool = True
     hydrodynamics_dt: float = 0.02
     water_density: float = 1.0  # against fresh water's
+    # What may be left out of the water's forces on the floats, to save its time:
+    wave_resistance: bool = True  # of the waves a body makes as it goes along: little below a Froude number of 0.15; the most work of all
+    wave_making: bool = True  # the waves a body makes heaving, rolling and pitching: without, it bobs and rocks longer
+    float_air_drag: bool = True  # the air's pressure on what of a float is above the water: without, the wind does not move it
 
 
 class RobotFluids:
@@ -338,8 +342,10 @@ class RobotFluids:
         # body makes as it goes along, every hydrodynamics_dt, held between.
         every = max(1, int(round(s.hydrodynamics_dt / lay.timestep)))
         if self.steps % every == 0:
-            f, t = floats.wave_resistance(position, R, com, moving, self.water, time[..., None], inside, 1000.0 * s.water_density,
-                                          lay.gravity, self.current, wet=wet)
+            f, t = position * 0.0, position * 0.0
+            if s.wave_resistance:
+                f, t = floats.wave_resistance(position, R, com, moving, self.water, time[..., None], inside, 1000.0 * s.water_density,
+                                              lay.gravity, self.current, wet=wet)
             if bool(floats.hydrodynamic.any()):
                 rub = floats.friction(position, R, com, moving, turning, self.water, time[..., None], inside, 1000.0 * s.water_density, self.current,
                                       wet)
@@ -356,7 +362,7 @@ class RobotFluids:
         inertia = xp.sum((rot * self.float_group_inertia[..., None, :]) @ turned
                          + self.float_group_mass[..., None, None] * (xp.sum(r * r, -1)[..., None, None] * eye - r[..., :, None] * r[..., None, :]), 2)
         drag, turn = floats.resistance(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
-                                       1000.0 * s.water_density, self.current, known, self.wind, lay.gravity, wet)
+                                       1000.0 * s.water_density, self.current, known, self.wind, lay.gravity, wet, s.wave_making, s.float_air_drag)
         force = force + drag
         torque = torque + xp.cross(arm, drag) + turn
         live = (inside & (mass > 0.0))[..., None]
