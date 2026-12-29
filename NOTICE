@@ -1,0 +1,63 @@
+mjaerohydro
+Copyright 2026 Masaaki Hijikata (hijimasa)
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This software is a port to Python of models from the following works. No file of
+theirs is included; the formulas, the constants and the order of the steps are
+theirs.
+
+1. Aerodynamics and Hydrodynamics packages of Unity_ROS2_Robot_Simulator
+   https://github.com/REACT-ROBOT/Unity_ROS2_Robot_Simulator
+   (Packages/Aerodynamics, Packages/Hydrodynamics)
+   Copyright REACT-ROBOT. Licensed under the Apache License, Version 2.0.
+   aero.py and buoyancy.py (the water's resistance) follow them.
+
+2. Aircraft-Physics
+   https://github.com/gasgiant/Aircraft-Physics
+   Copyright (c) 2020 Ivan Pensionerov. MIT License.
+   The lift, drag and stall model of (1)'s aerodynamic surfaces comes from it;
+   it implements W. Khan and M. Nahon, "Real-time modeling of agile fixed-wing
+   UAV aerodynamics", ICUAS 2015, doi:10.1109/ICUAS.2015.7152411.
+
+3. MARUS (marus-core), Scripts/BoatPhysics/BoatPhysicsMath.cs
+   https://github.com/MARUSimulator/marus-core
+   Copyright 2022 Laboratory for Underwater Systems and Technologies (LABUST).
+   Licensed under the Apache License, Version 2.0.
+   The resistance forces of (1)'s Hydrodynamics package (friction, pressure and
+   suction drag, slamming, air resistance) come from it. That file says of itself
+   that it is modified code from (4).
+
+4. Unity-Boat-physics-Tutorial
+   https://github.com/Habrador/Unity-Boat-physics-Tutorial
+   Copyright (c) 2020 Erik Nordeus. MIT License.
+   After J. Kerner, "Water interaction model for boats in video games" (Gamasutra).
+
+5. NaughtyWaterBuoyancy
+   https://github.com/dbrizov/NaughtyWaterBuoyancy
+   (as extended in https://github.com/hijimasa/NaughtyWaterBuoyancy)
+   Copyright (c) 2015 Denis Rizov. MIT License.
+   The voxel buoyancy of buoyancy.py and the waves of water.py follow it.
+
+The MIT License, under which (2), (4) and (5) are made available:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+water.py's perlin_noise is Ken Perlin's improved noise (2002) with his reference
+permutation table.

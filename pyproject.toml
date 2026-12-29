@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mjaerohydro"
+version = "0.1.0"
+description = "Aerodynamic surfaces, buoyancy and hydrodynamic resistance for robots in MuJoCo, batched on numpy or torch"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[project.optional-dependencies]
+torch = ["torch"]
+mujoco = ["mujoco"]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["mjaerohydro"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

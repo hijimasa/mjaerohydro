@@ -1,0 +1,215 @@
+"""The wind and the water on robots in MuJoCo (on the CPU), described by the model's sites,
+geoms and bodies, against numbers worked out by hand."""
+import math
+
+import numpy as np
+import pytest
+
+mujoco = pytest.importorskip("mujoco")
+
+from mjaerohydro import AIR, Float, Hydro, Surface  # noqa: E402
+from mjaerohydro.mujoco import MujocoFluids  # noqa: E402
+from mjaerohydro.water import Extent, WaterSurface, Waves  # noqa: E402
+
+LEVEL = WaterSurface(0.0, Waves(enabled=False), Extent(bounded=False))
+
+
+def solve(f, lo=0.0, hi=50.0):
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if f(mid) > 0 else (lo, mid)
+    return lo
+
+
+def box(size="0.2 0.2 0.2", mass=4.0):
+    return mujoco.MjModel.from_xml_string(f'''<mujoco><option timestep="0.002"/><worldbody><body name="base_link"><freejoint/>
+<inertial pos="0 0 0" mass="{mass}" diaginertia="0.03 0.03 0.03"/>
+<geom name="hull" type="box" size="{" ".join(str(float(x) / 2) for x in size.split())}" contype="0" conaffinity="0"/></body></worldbody></mujoco>''')
+
+
+def afloat(model, density, hydro=None, **world):
+    """The box of the given density against water's; hydro: its Hydro, or None for buoyancy alone."""
+    floats = [Float(geom="hull", density=density, hydrodynamic=hydro is not None, hydro=hydro or Hydro())]
+    return MujocoFluids(model, floats=floats, water=LEVEL, **world)
+
+
+def run(model, fluids, seconds, z=0.0, push=None):
+    data = mujoco.MjData(model)
+    data.qpos[2] = z
+    mujoco.mj_forward(model, data)
+    for _ in range(int(round(seconds / model.opt.timestep))):
+        fluids.apply(data)
+        if push is not None:
+            data.qfrc_applied[:3] = push
+        mujoco.mj_step(model, data)
+    return data
+
+
+@pytest.mark.parametrize("hydro, balance", [
+    # A 4 kg cube of twice the water's density: its weight less its buoyancy is 19.62 N, the
+    # water slows it by 1 a second, and the water's resistance adds suction on 8 faces of 0.01 m2.
+    (None, lambda v: 19.62 - 4 * v),
+    (Hydro(), lambda v: 19.62 - 4 * v - 8 * (10 * v + 10 * v * v) * 0.01),
+    (Hydro(c_sd1=2.0, c_sd2=40.0), lambda v: 19.62 - 4 * v - 8 * (2 * v + 40 * v * v) * 0.01),
+    (Hydro(enable_pressure_drag=False), lambda v: 19.62 - 4 * v),
+])
+def test_a_heavy_cube_sinks_at_the_speed_the_forces_balance_at(hydro, balance):
+    model = box()
+    data = run(model, afloat(model, 2.0, hydro), 8.0, z=-2.0)
+    assert abs(data.qvel[2] + solve(balance)) < 2e-3
+
+
+def test_a_light_cube_rises_against_the_pressure():
+    model = box()
+    data = run(model, afloat(model, 0.5, Hydro()), 6.0, z=-40.0)
+    assert abs(data.qvel[2] - solve(lambda v: 39.24 - 4 * v - 8 * (10 * v + 10 * v * v) * 0.01)) < 2e-3
+
+
+@pytest.mark.parametrize("hydro", [None, Hydro()])
+def test_a_box_pushed_level_meets_the_friction_of_the_water(hydro):
+    # Neither floating nor sinking, 0.4 x 0.2 x 0.1 (a voxel's face 0.02 m2), 10 N along x.
+    def balance(v):
+        cf = 0.075 / (math.log10(max(v, 1e-9) * 0.4 / 1e-6) - 2) ** 2 if v > 0.01 else 0.0
+        return 10.0 - 4 * v - (8 * 0.5 * 1027 * v * v * 0.02 * cf if hydro else 0.0)
+
+    model = box("0.4 0.2 0.1")
+    data = run(model, afloat(model, 1.0, hydro), 12.0, z=-5.0, push=(10.0, 0.0, 0.0))
+    assert abs(data.qvel[0] - solve(balance)) < 2e-3
+    assert abs(data.qvel[1]) < 1e-6 and abs(data.qvel[2]) < 1e-6
+
+
+def test_a_box_of_half_the_waters_density_floats_half_under():
+    model = box("0.4 0.2 0.1")
+    data = run(model, afloat(model, 0.5, Hydro()), 5.0, z=0.0)  # put there, it stays
+    assert abs(data.qpos[2]) < 1e-9 and abs(data.qvel[2]) < 1e-9
+    data = run(model, afloat(model, 0.5, Hydro()), 20.0, z=0.5)  # dropped, it ends up bobbing about there
+    assert abs(data.qpos[2]) < 0.01 and abs(data.qvel[2]) < 0.1
+
+
+def test_a_drifting_box_goes_with_the_current():
+    model = box("0.4 0.2 0.1")
+    data = run(model, afloat(model, 0.5, Hydro(), current=(0.5, -0.2, 0.0)), 30.0)
+    np.testing.assert_allclose(data.qvel[:2], [0.5, -0.2], atol=2e-3)
+
+
+WING = dict(body="base_link", chord=0.6, span=1.8, zero_lift_aoa=-4.0, stall_angle_high_air=20.0, stall_angle_low_air=-20.0,
+            stall_angle_high_water=16.0, stall_angle_low_water=-16.0, skin_friction_air=0.015, skin_friction_water=0.0075)
+WING_MODEL = '''<mujoco><option timestep="0.002" gravity="0 0 0"/><worldbody><body name="base_link" pos="0 0 %g"><freejoint/>
+<inertial pos="0 0 0" mass="2000" diaginertia="900 900 900"/></body></worldbody></mujoco>'''
+
+
+def test_a_wing_in_a_head_wind():
+    # 0.5 * 1.225 * 20^2 * 1.08 m2 = 264.6 N a unit of coefficient: lift 0.226772, drag 0.025383.
+    model = mujoco.MjModel.from_xml_string(WING_MODEL % 5.0)
+    fluids = MujocoFluids(model, surfaces=[Surface(fluid_medium=AIR, **WING)], wind=(-20.0, 0.0, 0.0))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for _ in range(100):  # the vertical force is smoothed over 0.1 s
+        fluids.apply(data)
+        data.time += model.opt.timestep
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [-6.7162, 0.0, 60.004], atol=2e-3)
+    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [0.0, 264.6 * 0.6 * 0.018238, 0.0], atol=2e-3)
+
+
+def test_a_wing_under_water_meets_the_current():
+    # On "auto", 3 m under: in water of 1027 kg/m3, stalling at 16 degrees, half the friction.
+    model = mujoco.MjModel.from_xml_string(WING_MODEL % -3.0)
+    fluids = MujocoFluids(model, surfaces=[Surface(**WING)], water=LEVEL, current=(-2.0, 0.0, 0.0))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for _ in range(100):
+        fluids.apply(data)
+    q = 0.5 * 1027.0 * 4.0 * 1.08
+    cl, cd, _ = (float(c[0, 0]) for c in fluids.fluids.aero.coefficients(0.0))
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [-q * cd, 0.0, q * cl], atol=1e-2)
+    assert abs(q * cl - 503.05) < 0.01 and abs(q * cd - 39.67) < 0.01  # as worked out by hand
+
+
+# ---- described by the model's own sites and geoms ------------------------------------------
+
+NATIVE = '''<mujoco><option timestep="0.002" gravity="0 0 %s"/><worldbody><body name="craft" pos="0 0 %s"><freejoint/>
+<inertial pos="0 0 0" mass="%s" diaginertia="%s"/>
+<geom name="hull" type="%s" size="%s" contype="0" conaffinity="0"/>
+<site name="wing" pos="0 2 0"/></body></worldbody></mujoco>'''
+
+
+def test_a_surface_on_a_site():
+    model = mujoco.MjModel.from_xml_string(NATIVE % (0, 5.0, 2000, "900 900 900", "box", "0.1 0.1 0.1"))
+    wing = Surface(site="wing", chord=0.6, span=1.8, zero_lift_aoa=-4.0, stall_angle_high_air=20.0, stall_angle_low_air=-20.0,
+                   skin_friction_air=0.015, fluid_medium=AIR)
+    fluids = MujocoFluids(model, surfaces=[wing], wind=(-20.0, 0.0, 0.0))
+    assert not fluids.notes
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for _ in range(100):
+        fluids.apply(data)
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [-6.7162, 0.0, 60.004], atol=2e-3)
+    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [2.0 * 60.004, 264.6 * 0.6 * 0.018238, 2.0 * 6.7162], atol=5e-3)
+
+
+@pytest.mark.parametrize("kind, size, volume", [("box", "0.1 0.1 0.1", 0.008), ("sphere", "0.1", 4.0 / 3.0 * math.pi * 1e-3),
+                                                 ("cylinder", "0.1 0.15", math.pi * 0.01 * 0.3)])
+def test_a_geom_all_under_water_is_pushed_up_by_the_water_it_displaces(kind, size, volume):
+    from mjaerohydro import FROM_GEOMETRY
+
+    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -3.0, 4, "0.03 0.03 0.03", kind, size))
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", mode=FROM_GEOMETRY)], water=LEVEL)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [0.0, 0.0, 1000.0 * volume * 9.81], rtol=1e-9, atol=1e-9)
+
+
+def test_a_float_named_by_its_body():
+    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -2.0, 4, "0.03 0.03 0.03", "box", "0.1 0.1 0.1"))
+    data = run(model, MujocoFluids(model, floats=[Float(body="craft", density=2.0, hydrodynamic=True)], water=LEVEL), 8.0, z=-2.0)
+    assert abs(data.qvel[2] + solve(lambda v: 19.62 - 4 * v - 8 * (10 * v + 10 * v * v) * 0.01)) < 2e-3
+
+
+def test_what_cannot_be_found_is_left_out_with_a_note():
+    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, 0.0, 4, "0.03 0.03 0.03", "capsule", "0.1 0.15"))
+    fluids = MujocoFluids(model, surfaces=[Surface(site="nowhere")], floats=[Float(geom="hull")])
+    assert len(fluids.notes) == 2 and "nowhere" in fluids.notes[0] and "neither" in fluids.notes[1]
+    fluids.apply(mujoco.MjData(model))  # nothing to do, and no harm
+
+
+def test_a_mesh_geom_floats_by_its_own_volume():
+    from mjaerohydro import FROM_GEOMETRY
+
+    # A box 0.4 x 0.2 x 0.1 as a mesh, given off its middle: MuJoCo moves a mesh to its own
+    # centre and puts the difference into the geom's place.
+    corners = " ".join(f"{x} {y} {z}" for x in (0.1, 0.5) for y in (0.0, 0.2) for z in (-0.3, -0.2))
+    model = mujoco.MjModel.from_xml_string(f'''<mujoco><asset><mesh name="block" vertex="{corners}"/></asset><worldbody>
+<body name="craft" pos="0 0 -3"><freejoint/><inertial pos="0 0 0" mass="4" diaginertia="0.03 0.03 0.03"/>
+<geom name="hull" type="mesh" mesh="block" contype="0" conaffinity="0"/></body></worldbody></mujoco>''')
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", mode=FROM_GEOMETRY)], water=LEVEL)
+    assert not fluids.notes
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    lift = 1000.0 * 0.008 * 9.81
+    np.testing.assert_allclose(data.xfrc_applied[1, :3], [0.0, 0.0, lift], rtol=1e-6)
+    # The push is at the block's middle, (0.3, 0.1, -0.25) from the body's.
+    np.testing.assert_allclose(data.xfrc_applied[1, 3:], [0.1 * lift, -0.3 * lift, 0.0], rtol=1e-6, atol=1e-6)
+
+
+def test_many_environments_on_torch_are_each_the_one_on_numpy():
+    torch = pytest.importorskip("torch")
+    from mjaerohydro import Extent, TorchBackend, Water, Waves
+    from mjaerohydro.mujoco import build
+
+    model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, 0.02, 4, "0.03 0.03 0.03", "box", "0.1 0.1 0.1"))
+    surfaces, floats = [Surface(site="wing", chord=0.3, span=1.6, fluid_medium=AIR)], [Float(geom="hull", density=0.4, hydrodynamic=True)]
+    world = dict(water=Water(0.0, Waves(), Extent(bounded=False)), wind=(4.0, 1.0, 0.0), current=(0.3, 0.0, 0.0))  # a numpy Water
+    data = mujoco.MjData(model)
+    data.qvel[:] = [0.5, 0.1, -0.3, 0.2, -0.1, 0.3]
+    mujoco.mj_forward(model, data)
+    one = MujocoFluids(model, surfaces, floats, **world).wrench(data)
+    many, notes = build(model, surfaces, floats, num_envs=5, backend=TorchBackend("cpu", torch.float64), **world)
+    n = model.nbody
+    state = {k: torch.as_tensor(np.broadcast_to(v, (5,) + v.shape).copy()) for k, v in dict(
+        xpos=data.xpos, xipos=data.xipos, subtree_com=data.subtree_com, xmat=data.xmat.reshape(n, 3, 3),
+        ximat=data.ximat.reshape(n, 3, 3), cvel=data.cvel).items()}
+    got = many.wrench(state, torch.zeros(5, dtype=torch.float64)).numpy()
+    assert not notes and np.abs(one).max() > 1.0
+    np.testing.assert_allclose(got, np.broadcast_to(one, got.shape), rtol=1e-9, atol=1e-9)
