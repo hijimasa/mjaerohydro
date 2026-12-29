@@ -230,8 +230,8 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   3 N for 30 N (10 N). At the limit the true value is near it, not known better than to a factor
   of about two: breaking waves take their share too. A hull 0.1 m wide keeps Michell's value from
   a Froude number of 0.3 on. Below a Froude number of 0.08 the sum over the wake's directions is
-  too coarse (the resistance is next to nothing there). It costs 0.3 ms for one robot and 0.45 s
-  for 4096 environments (two floats, numpy), every `hydrodynamics_dt`.
+  too coarse (the resistance is next to nothing there). It costs 0.3 ms for one environment and 0.17 s
+  for 4096 environments (one float, numpy), every `hydrodynamics_dt`.
 - The water taken along is that of an ellipsoid of the shape's lengths with the shape's volume: a
   cube takes half its volume (measured: about 0.7), a thin square plate 0.64 of its side cubed
   (0.45). It is taken at the middle of what is under, without the water a long body takes along
@@ -257,8 +257,8 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   so the lever that rights a heeled body (a box 2 x 1 x 0.5 m heeled by 0.3 rad: the wall-sided
   formula to 1e-8 N m). A sphere is 320 triangles and a cylinder 32 sides, made as large as holds
   their volume (a spherical cap: within 1 %; a lying cylinder: 0.3 %). On waves the same sum pushes
-  a body down the water's slope. A mesh has to be closed. It costs 0.2 ms a step for a box and
-  0.4 ms for a sphere, and for 4096 environments 0.05 s and 1.5 s (numpy): many spheres in many
+  a body down the water's slope. A mesh has to be closed. It costs 0.15 ms a step for a box and
+  0.3 ms for a sphere, and for 4096 environments 0.02 s and 0.5 s (numpy): many spheres in many
   environments are better given as boxes or coarse meshes. That box rolls with a period of 1.56 s
   (1.46 s by its metacentric height and the water it takes along, without damping).
 - The water's resistance on a moving body (its pressure, the water taken along, the waves) still

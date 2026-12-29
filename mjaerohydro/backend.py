@@ -78,7 +78,12 @@ class NumpyBackend:
         return np.stack(np.broadcast_arrays(*parts), axis=axis)
 
     def cross(self, a, b):
-        return np.cross(a, b)
+        a, b = np.broadcast_arrays(a, b)
+        out = np.empty(a.shape)  # (written out: numpy's own is slow for a few vectors)
+        out[..., 0] = a[..., 1] * b[..., 2] - a[..., 2] * b[..., 1]
+        out[..., 1] = a[..., 2] * b[..., 0] - a[..., 0] * b[..., 2]
+        out[..., 2] = a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+        return out
 
     def eigh(self, a):
         """The values (..., n) and vectors (..., n, n), in columns, of symmetric matrices."""

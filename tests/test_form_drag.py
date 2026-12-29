@@ -309,9 +309,8 @@ def waves_of(mass, inertia):
 
     bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=BOX, size=(2.0, 2.0, 1.0)), mode=FROM_GEOMETRY)])
     where, upright = np.array([[[0.0, 0.0, -0.1]]]), np.eye(3)[None, None]
-    points, under, _, _ = bodies._voxels(where, upright, 0.0, 0.0)
-    return bodies.wave_making(np.array([mass]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)), points, under, upright, where,
-                              1000.0, 9.81)[0, 0]
+    return bodies.wave_making(bodies.wetting(where, upright, 0.0), np.array([mass]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)),
+                              where, 1000.0, 9.81)[0, 0]
 
 
 def test_the_waves_a_heaving_and_a_rolling_body_makes():
@@ -350,9 +349,8 @@ def test_what_is_all_under_or_would_fall_over_makes_no_waves():
     upright = np.eye(3)[None, None]
     for z, inertia, quiet in ((-3.0, 800.0, [2, 3, 4]), (-0.1, 800.0, []), (0.4, 800.0, [3, 4])):  # deep; afloat; riding high, top-heavy
         where = np.array([[[0.0, 0.0, z]]])
-        points, under, _, _ = bodies._voxels(where, upright, 0.0, 0.0)
-        K = bodies.wave_making(np.array([2400.0]), np.diag([inertia] * 3)[None, None], np.zeros((1, 1, 6, 6)), points, under, upright,
-                               where + [0.0, 0.0, 6.0 if z > 0 else 0.0], 1000.0, 9.81)[0, 0]
+        K = bodies.wave_making(bodies.wetting(where, upright, 0.0), np.array([2400.0]), np.diag([inertia] * 3)[None, None],
+                               np.zeros((1, 1, 6, 6)), where + [0.0, 0.0, 6.0 if z > 0 else 0.0], 1000.0, 9.81)[0, 0]
         assert np.isfinite(K).all() and all(K[i, i] == 0.0 for i in quiet) and all(K[i, i] > 0.0 for i in {2, 3, 4} - set(quiet))
 
 

@@ -321,7 +321,8 @@ class RobotFluids:
             return
         L, G = tuple(self.float_group_mass.shape)
         position, R, own = state["xpos"][:, self.float_body], state["xmat"][:, self.float_body], state["xipos"][:, self.float_body]
-        inside = floats.in_water(position, R, self.water, time)
+        wet = floats.wetting(position, R, self.water, time[..., None])  # where the shapes are and how far under, once for all below
+        inside = floats.in_water(position, R, self.water, time, wet)
         com, where = self._group_com(state, self.float_group, self.float_group_mass, own)
         mass = self.float_mass
         current = xp.zeros((B, 1, 3)) + xp.array(self.current).reshape((-1, 1, 3))
@@ -338,9 +339,10 @@ class RobotFluids:
         every = max(1, int(round(s.hydrodynamics_dt / lay.timestep)))
         if self.steps % every == 0:
             f, t = floats.wave_resistance(position, R, com, moving, self.water, time[..., None], inside, 1000.0 * s.water_density,
-                                          lay.gravity, self.current)
+                                          lay.gravity, self.current, wet=wet)
             if bool(floats.hydrodynamic.any()):
-                rub = floats.friction(position, R, com, moving, turning, self.water, time[..., None], inside, 1000.0 * s.water_density, self.current)
+                rub = floats.friction(position, R, com, moving, turning, self.water, time[..., None], inside, 1000.0 * s.water_density, self.current,
+                                      wet)
                 f, t = f + rub[0], t + rub[1]
             fresh = inside[..., None]
             self._resistance = {"force": xp.where(fresh, f, self._resistance["force"]), "torque": xp.where(fresh, t, self._resistance["torque"])}
@@ -353,8 +355,8 @@ class RobotFluids:
         eye = xp.array(np.eye(3))
         inertia = xp.sum((rot * self.float_group_inertia[..., None, :]) @ turned
                          + self.float_group_mass[..., None, None] * (xp.sum(r * r, -1)[..., None, None] * eye - r[..., :, None] * r[..., None, :]), 2)
-        drag, turn = floats.form_drag(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
-                                      1000.0 * s.water_density, self.current, known, self.wind, lay.gravity)
+        drag, turn = floats.resistance(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
+                                       1000.0 * s.water_density, self.current, known, self.wind, lay.gravity, wet)
         force = force + drag
         torque = torque + xp.cross(arm, drag) + turn
         live = (inside & (mass > 0.0))[..., None]
