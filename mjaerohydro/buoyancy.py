@@ -450,7 +450,7 @@ class FloatingBodies:
             return xp.sum(force, 2), xp.sum(xp.cross(arm, force), 2)
 
     def wave_resistance(self, link_position, R, centre_of_mass, velocity, water, time=0.0, in_water=None, water_density=1000.0,
-                        gravity=9.81, current=(0.0, 0.0, 0.0)):
+                        gravity=9.81, current=(0.0, 0.0, 0.0), limit=True):
         """The resistance of the waves a body makes as it goes along: the force and the
         torque about the centre of mass, (B, L, 3) each.
 
@@ -466,6 +466,15 @@ class FloatingBodies:
         body of 1 + c of its volume would: a sphere far under is exactly its doublet so).
         The volume is the shape's voxels as far as they are under, each a box. The waves of
         the bow and of the stern meet, which makes the humps and hollows over the speed.
+
+        limit: no more than the water's surface can carry. That integral is the linear
+        theory's, which lets the waves be as high as the body's bluntness asks: at a blunt
+        bow four times the height U^2 / (2 g) that water meeting the body at U can rise to
+        at all (Bernoulli); what would be higher breaks. A wave of that height, as wide as
+        the body is across its course (W), takes 1/4 rho g (U^2 / 2 g)^2 W, and the bow and
+        the stern make one each: the resistance is at most rho U^4 W / (8 g). A slender hull
+        stays below that and keeps the integral's value. (Past it the true value is near the
+        limit, not known better: breaking waves take their share too.)
 
         For a steady course: a body that speeds up or turns has, for the time, the wake of
         the speed it has. velocity: of the centre of mass. in_water: presence()'s word.
@@ -519,6 +528,12 @@ class FloatingBodies:
             pushed = 1.0 + xp.sum(along * along * self.taken_along, -1) / volume
             size = water_density * k0 * k0 * U * U / (2.0 * math.pi) * pushed * pushed * integral
             size = xp.where(going & xp.isfinite(size), size, 0.0)
+            if limit:
+                far = 1e30
+                reached = y[..., 0]  # across the course
+                width = (xp.amax(xp.where(live, reached + half_y[..., 0], -far), -1) - xp.amin(xp.where(live, reached - half_y[..., 0], far), -1))
+                width = xp.where(xp.sum(xp.where(live, 1.0, 0.0), -1) > 0.0, width, 0.0)
+                size = xp.minimum(size, water_density * U ** 4 * width / (8.0 * gravity if gravity > 0.0 else 1.0))
             force = -e * size[..., None]
             share = xp.sum(xp.where(live, under, 0.0), -1)
             middle = xp.sum(points * xp.where(live, under, 0.0)[..., None], 2) / xp.where(share > 0.0, share, 1.0)[..., None]

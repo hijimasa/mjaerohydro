@@ -372,13 +372,13 @@ def test_a_bobbing_and_a_rocking_slab_come_to_rest():
     assert swing[4000:].max(axis=0)[0] < 2e-4 and swing[4000:].max(axis=0)[1] < 2e-3
 
 
-def wake_of(kind, size, z, speed, course=(1.0, 0.0, 0.0), turned=None):
+def wake_of(kind, size, z, speed, course=(1.0, 0.0, 0.0), turned=None, limit=False):
     from mjaerohydro import FROM_GEOMETRY
 
     bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=kind, size=size), mode=FROM_GEOMETRY)])
     where = np.array([[[0.0, 0.0, z]]])
     attitude = (np.eye(3) if turned is None else turned)[None, None]
-    force, torque = bodies.wave_resistance(where, attitude, where, np.array([[course]], dtype=float) * speed, 0.0)
+    force, torque = bodies.wave_resistance(where, attitude, where, np.array([[course]], dtype=float) * speed, 0.0, limit=limit)
     return force[0, 0], torque[0, 0], bodies
 
 
@@ -395,6 +395,7 @@ def michell(length, beam, draught, speed, n=200000):
 @pytest.mark.parametrize("speed", [1.0, 2.0, 2.5, 4.0, 6.0])
 def test_the_wave_resistance_of_a_hull_is_michells(speed):
     # 4 x 1 m, 0.5 m deep (a box of 1 m, half under), with the water it takes along its course.
+    # (The linear theory by itself: its ends are blunt, see the limit below.)
     force, torque, bodies = wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed)
     pushed = 1 + float(bodies.taken_along[0, 0]) / 4.0
     np.testing.assert_allclose(force, [-michell(4.0, 1.0, 0.5, speed) * pushed ** 2, 0.0, 0.0], rtol=2e-4, atol=1e-9)
@@ -433,3 +434,26 @@ def test_the_wave_resistance_is_against_the_course_whatever_it_is():
     for z, speed in ((0.0, 0.0), (5.0, 2.0)):
         force, torque, _ = wake_of(BOX, (4.0, 1.0, 1.0), z, speed)
         assert (force == 0.0).all() and (torque == 0.0).all()
+
+
+def test_the_wave_resistance_is_no_more_than_the_waters_surface_can_carry():
+    # The same hull, 1 m wide: its blunt ends ask for waves four times as high as water
+    # meeting them at U can rise, U2 / 2g. A wave of that height at the bow and one at the
+    # stern take rho U4 W / (8 g).
+    for speed, linear in ((1.0, 266.0), (2.0, 1351.0), (2.5, 828.0)):
+        bound = 1000 * speed ** 4 * 1.0 / (8 * 9.81)
+        assert bound < linear
+        np.testing.assert_allclose(wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed, limit=True)[0], [-bound, 0.0, 0.0], rtol=1e-9)
+    # Fast, its waves are lower than that: Michell's value as it is.
+    for speed in (4.0, 6.0):
+        np.testing.assert_allclose(wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed, limit=True)[0], wake_of(BOX, (4.0, 1.0, 1.0), 0.0, speed)[0], rtol=1e-12)
+    # A hull a tenth as wide makes waves a tenth as high, a hundredth of the resistance - and
+    # keeps Michell's value from a Froude number of 0.3 on.
+    for speed in (2.0, 2.5, 4.0):
+        thin = wake_of(BOX, (4.0, 0.1, 1.0), 0.0, speed, limit=True)[0]
+        np.testing.assert_allclose(thin, wake_of(BOX, (4.0, 0.1, 1.0), 0.0, speed)[0], rtol=1e-12)
+        assert -thin[0] < 1000 * speed ** 4 * 0.1 / (8 * 9.81)
+    # The sphere far under, and a hull going broadside (4 m wide across its course).
+    np.testing.assert_allclose(wake_of(SPHERE, (0.5, 0.0, 0.0), -1.5, 3.0, limit=True)[0], wake_of(SPHERE, (0.5, 0.0, 0.0), -1.5, 3.0)[0], rtol=1e-12)
+    broadside = wake_of(BOX, (4.0, 1.0, 1.0), 0.0, 1.0, course=(0.0, 1.0, 0.0), limit=True)[0]
+    np.testing.assert_allclose(broadside, [0.0, -1000 * 4.0 / (8 * 9.81), 0.0], rtol=1e-9)

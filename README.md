@@ -142,8 +142,10 @@ Havelock's integral over the directions of the wake's waves (for a thin ship: Mi
 shape's voxels as far as they are under for the body's volume, and the body taken to push the
 water aside as one of 1 + c of its volume would, c being the water it takes along its course against
 its own volume. A hull's bow and stern waves meet, so the resistance has humps and hollows over
-the speed; a body far under makes none. It is worked out every `hydrodynamics_dt`, for the speed
-of the moment.
+the speed; a body far under makes none. It is no more than the water's surface can carry: water
+meeting the body at U can rise by U^2 / (2 g) and no higher, and a wave of that height at the bow
+and one at the stern, as wide as the body is across its course (W), take rho U^4 W / (8 g). It is
+worked out every `hydrodynamics_dt`, for the speed of the moment.
 
 What of the shape is above the water meets the air in the same way as the rest meets the water:
 the pressure on its faces, by the air's density and the motion through the air (against the wind).
@@ -220,10 +222,13 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   frequency the body swings at by itself, with its waterplane in up to four patches: right for
   a body left to itself, rough for one that waves or a motor move at another frequency. The
   waves of a body that goes to and fro are not in it.
-- The wave resistance is the linear theory's, which is for slender hulls: a hull 4 x 1 m, 0.5 m
-  deep, has Michell's integral to 1e-4, a sphere far under Havelock's to 2 %. For a blunt shape
-  (a box as wide as it is long) it is too much - several times the pressure on its face at a
-  Froude number of 0.3 - and below a Froude number of 0.08 the sum over the wake's directions is
+- The wave resistance is the linear theory's as far as that holds: a hull 4 x 1 m, 0.5 m deep,
+  has Michell's integral to 2e-4, a sphere far under Havelock's to 2 %. A blunt bow asks of that
+  theory waves four times as high as water can rise, and gets the limit instead: the same hull
+  at 2 m/s 204 N for 1351 N (the pressure on its face: 1050 N), a slab 0.6 m square at 0.8 m/s
+  3 N for 30 N (10 N). At the limit the true value is near it, not known better than to a factor
+  of about two: breaking waves take their share too. A hull 0.1 m wide keeps Michell's value from
+  a Froude number of 0.3 on. Below a Froude number of 0.08 the sum over the wake's directions is
   too coarse (the resistance is next to nothing there). It costs 0.3 ms for one robot and 0.45 s
   for 4096 environments (two floats, numpy), every `hydrodynamics_dt`.
 - The water taken along is that of an ellipsoid of the shape's lengths with the shape's volume: a
