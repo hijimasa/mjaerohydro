@@ -90,11 +90,13 @@ def test_the_lift_falls_off_towards_the_tips(backend):
     assert cl[5] < 0.85 * section
 
 
-def test_rolling_is_damped_as_with_no_induced_velocity_but_less(backend):
-    # A wing rolling to the right: the wing going down lifts more. The downwash takes some of that away.
+def test_rolling_is_damped_and_without_induced_velocities_as_much(backend):
+    # A wing rolling to the right: the wing going down lifts more. The downwash takes some of
+    # that away; elements without induced velocities are held as much, for they feel only the
+    # share of the difference that the downwash would leave.
     alone = flight(backend, dataclasses.replace(WING, induced_velocity_model=NONE), roll_rate=1.0)[2][0]
     line = flight(backend, WING, roll_rate=1.0)[2][0]
-    assert alone < -1.0 and 0.6 * alone > line > 0.9 * alone
+    assert line < -1.0 and abs(alone / line - 1.0) < 0.03
 
 
 def test_a_simple_wake_comes_to_the_lifting_line_in_time(backend):

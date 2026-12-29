@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from mjaerohydro import AIR, PRANDTL, Surface
+from mjaerohydro import AIR, NONE, PRANDTL, Surface
 from mjaerohydro.aero import SPAN_SHARES, AeroSurfaces, span_loading, uneven_share
 
 CHORD, SPAN, SPEED, DENSITY = 0.3, 1.6, 12.0, 1.225
@@ -82,3 +82,30 @@ def test_the_lift_is_spread_along_the_span_as_the_lifting_line_spreads_it():
 def test_the_share_of_the_unevenness_goes_to_all_of_it_for_a_long_wing():
     shares = [uneven_share(ar * CHORD, CHORD, 2.0 * math.pi, 2.0 * math.pi * ar / (ar + 2.0 * (ar + 4.0) / (ar + 2.0))) for ar in (3, 6, 10, 20, 200)]
     assert shares == sorted(shares) and 0.65 < shares[0] < 0.68 and shares[-1] > 0.95
+
+
+def test_elements_without_induced_velocities_are_the_same_finite_wing():
+    # In level flight, rolling, turning, pitching, stalled and spinning broadside: what a wing
+    # in one piece has, but for how finely the span is cut.
+    kinds = {"zero_lift_aoa": -2.0}
+    for pitch, turning in ((5.0, [0, 0, 0]), (3.0, [0.5, 0, 0]), (3.0, [0, 0, 0.5]), (3.0, [0, 0.5, 0]), (30.0, [0.5, 0, 0]), (90.0, [3.0, 1.0, 0])):
+        flow = [-SPEED * math.cos(math.radians(pitch)), 0.0, SPEED * math.sin(math.radians(pitch))]
+        whole = np.concatenate(wrench(flow, turning, **kinds))
+        cut = np.concatenate(wrench(flow, turning, num_elements=24, induced_velocity_model=NONE, **kinds))
+        np.testing.assert_allclose(cut, whole, rtol=0.02, atol=0.005)
+
+
+def test_the_spread_of_the_lift_over_the_elements_keeps_the_wings_lift():
+    from mjaerohydro.aero import elements_of_a_finite_wing
+
+    n = 12
+    y = (np.arange(n) + 0.5) * SPAN / n - 0.5 * SPAN
+    width = np.full(n, SPAN / n)
+    for taper in (1.0, 0.5):
+        chord = CHORD * (1.0 - (1.0 - taper) * np.abs(2.0 * y / SPAN))
+        loading, share = elements_of_a_finite_wing(y, width, chord, SPAN, 2.0 * math.pi, WING_SLOPE)
+        assert abs(float(np.sum(loading * chord * width) / np.sum(chord * width)) - 1.0) < 1e-12
+        assert 0.6 < share < 1.0
+        # A wing of one chord is loaded less towards its tips; one that narrows to half has,
+        # for its chord there, more to carry outboard (which is why such wings stall there first).
+        assert loading[0] < loading[n // 2] if taper == 1.0 else loading[1] > loading[n // 2]

@@ -142,6 +142,26 @@ def span_loading(span, chord, lift_slope, elements=60):
     return at / float(np.sum(at * shares))
 
 
+def elements_of_a_finite_wing(position, width, chord, span, lift_slope, wing_slope):
+    """For a wing in elements without induced velocities, what the lifting line would do to
+    it: how the lift is spread over the elements (they have the slope of the finite wing, which
+    is for the wing as a whole), and the share of a difference along the span that is felt.
+    position, width, chord: of the elements, (E,). Returns ((E,) which keeps the wing's lift
+    in level flight what it is, the share)."""
+    y, b, c = (np.asarray(v, dtype=float) for v in (position, width, chord))
+    if span <= 0.0 or len(y) < 2 or float(np.min(c)) <= 0.0 or abs(wing_slope) < 1e-12:
+        return np.ones(len(y)), 1.0
+    fine = max(60, 2 * len(y))
+    at = (np.arange(fine) + 0.5) * span / fine - 0.5 * span
+    chord_at = np.interp(at, y, c)  # (as the elements have it; even beyond the outermost's middle)
+    _, solve = lifting_line(at, np.full(fine, span / fine), chord_at, lift_slope)
+    loading = np.interp(y, at, (solve @ np.ones(fine)) / chord_at)
+    loading = loading * float(np.sum(c * b)) / float(np.sum(loading * c * b))
+    line = float(np.sum((solve @ (0.5 * chord_at * lift_slope * at)) * at) * span / fine)
+    strips = float(np.sum(0.5 * c * wing_slope * loading * y * y * b))
+    return loading, line / strips
+
+
 class AeroSurfaces:
     """The surfaces of one robot in num_envs environments: AeroSurface and what
     AerodynamicsController does around it (SurfaceDriver in the C++).
@@ -219,6 +239,16 @@ class AeroSurfaces:
         self.e_frac, self.e_pos, self.e_chord, self.e_twist, self.e_span = (xp.array(a) for a in (frac, pos, chord, twist, espan))
         self.e_area = self.e_chord * self.e_span
         self.e_valid = xp.bools(valid)
+        # A wing in elements without induced velocities is a finite wing all the same.
+        e_loading, e_uneven = np.ones((S, E)), np.ones(S)
+        for k, sp in enumerate(self.specs):
+            n = sp.num_elements
+            if n > 1 and sp.induced_velocity_model == NONE:
+                ar = sp.effective_aspect_ratio()
+                e_loading[k, :n], e_uneven[k] = elements_of_a_finite_wing(
+                    pos[k][:n], espan[k][:n], chord[k][:n], sp.span, sp.lift_slope, sp.lift_slope * ar / (ar + 2.0 * (ar + 4.0) / (ar + 2.0)))
+        self.e_loading, self.e_uneven = xp.array(e_loading), xp.array(e_uneven)
+        self.plain = xp.bools([sp.num_elements > 1 and sp.induced_velocity_model == NONE for sp in self.specs])
         self.e_count = xp.array([float(max(s.num_elements, 1)) for s in self.specs])
         # Wings (PRANDTL, SIMPLE_WAKE): the lifting line of each, padded with elements of no effect.
         self.lifting = self.is_model[PRANDTL] | self.is_model[SIMPLE_WAKE]
@@ -543,7 +573,16 @@ class AeroSurfaces:
         origin_y = ly
         rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left: nose down
         section = xp.where(self.lifting, self.lift_slope, d["slope"])[..., None]
-        ly = self._met_while_pitching(ly, lz, rate, self.e_chord, d, section, True, (E,), self.e_twist)
+        plain = self.plain[..., None]  # (S, 1): a finite wing without induced velocities
+        if bool(self.plain.any()):
+            # As for a wing in one piece (_quasi_steady): of a difference along the span of
+            # what the lift goes with, only the share is felt that the downwash leaves.
+            off = self._coefficients(xp.atan2(ly - 0.25 * self.e_chord * rate, -lz) + self.e_twist, section, d, True, extra=(E,))[3]
+            share = self.e_uneven[..., None] + (1.0 - self.e_uneven[..., None]) * off
+            lean = (xp.sin(d["zero"]) / xp.cos(d["zero"]))[..., None]
+            middle = xp.sum(fluid * up, -1)[..., None] + xp.sum(fluid * forward, -1)[..., None] * lean
+            ly = xp.where(plain, middle + (ly + lz * lean - middle) * share - lz * lean, ly)
+        ly = ly + (self._met_while_pitching(origin_y, lz, rate, self.e_chord, d, section, True, (E,), self.e_twist) - origin_y)
         velocity = xp.stack([lx, ly, lz], -1)
         moving = (xp.sum(velocity * velocity, -1) >= 0.0001) & valid
         st["e_velocity"] = xp.where(valid[..., None], velocity, st["e_velocity"])
@@ -626,6 +665,14 @@ class AeroSurfaces:
         effective = velocity + induced
         aoa = xp.atan2(effective[..., 1], -effective[..., 2]) + self.e_twist
         cl, cd, cm, flow_off = self._coefficients(aoa, slope * tip_loss, d, True, extra=(E,))
+        e_area = self.e_area + xp.zeros((B, 1, 1))
+        if bool(self.plain.any()):
+            # Without induced velocities the elements are those of the plate a wing in one
+            # piece is, which has the drag that comes of the wing's lift in its coefficients;
+            # and the lift is spread along the span as the lifting line spreads it.
+            whole = self._coefficients(aoa, slope * tip_loss, d, False, extra=(E,))
+            cl, cd, cm = (xp.where(plain, a, b) for a, b in zip(whole[:3], (cl, cd, cm)))
+            e_area = xp.where(plain, self.e_area * (self.e_loading + (1.0 - self.e_loading) * flow_off), e_area)
         V = xp.sqrt(xp.sum(velocity * velocity, -1))
         if bool(self.wagner.any()):
             # The circulation lags behind the angle of attack.
@@ -655,10 +702,10 @@ class AeroSurfaces:
         lift_dir = (f3(forward) * (effective[..., 1] / safe)[..., None] - f3(up) * (effective[..., 2] / safe)[..., None]) * side[..., None]
         lift_dir = xp.where((across < 0.01)[..., None], f3(up) + lift_dir * 0.0, lift_dir)
         q = 0.5 * self.density[..., None] * met2
-        force = lift_dir * (cl * q * self.e_area)[..., None] + drag_dir * (cd * q * self.e_area)[..., None]
+        force = lift_dir * (cl * q * e_area)[..., None] + drag_dir * (cd * q * e_area)[..., None]
         arm = f3(relative) + offset
         moment = xp.cross(arm, force)
-        pitch = cm * q * self.e_area * self.e_chord
+        pitch = cm * q * e_area * self.e_chord
         pitching = f3(left) * (-pitch)[..., None]  # about the span
         m = moving[..., None]
         total_force = xp.sum(xp.where(m, force, 0.0), 2)

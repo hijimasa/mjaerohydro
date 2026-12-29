@@ -6,7 +6,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 
 | Test | Compared with | Agreement |
 |---|---|---|
-| `test_aero_golden.py` | a C++ implementation of the same aerodynamics: 10 set-ups x 2 flights x 50 steps (quasi-steady, blade elements without induced velocity and with the momentum model, the Wagner lag, flap, in water, medium by the water's surface) | 1e-14 of the force |
+| `test_aero_golden.py` | a C++ implementation of the same aerodynamics: 8 set-ups x 2 flights x 50 steps (quasi-steady, blade elements with the momentum model, the Wagner lag, flap, in water, medium by the water's surface) | 1e-14 of the force |
 | `test_lifting_line.py` | lifting line theory: an elliptic wing's lift, downwash and induced drag; a rectangular wing against Glauert's figures; no roll in level flight, roll damping, the wake's delay; through the stall to a flat plate broadside; no limit of speed | 1 to 2 % |
 | `test_hydro_golden.py` | the same for the water: 13 set-ups x 2 moves x 60 steps (box, sphere, cylinder, mesh; waves; into and out of the water's box; each part of the resistance), 400 points of the surface, 100 of the noise | within 1e-9 |
 | `test_added_mass.py` | a thin plate's added mass: its size, along the normal only, at the middle of the chord, a gust, pitching; a body lighter than the water it takes along | 1e-9; 10 % in MuJoCo |
@@ -58,6 +58,10 @@ These things here are not as in that C++, on purpose, because it was wrong there
   elements has the camber's and the flap's moment. (There the elements' lift was at the middle
   of the chord, and a wing with no lift had no moment.) The golden file comes from the C++ with
   this changed.
+- A wing in elements without induced velocities is a finite wing as the wing in one piece is.
+  (There its elements had the slope of the finite wing but no drag of the lift, an even load
+  along the span and nothing between them.) There is no C++ of this: it is tested against the
+  wing in one piece and the lifting line, and the golden file has no such set-up any more.
 - The lift is square to the flow. (There it was along the surface's normal, which makes drag of
   lift: 2 N of 25 N at 5 degrees.) The golden file comes from the C++ with this changed too.
 - A wing in elements with induced velocity is a lifting line. (There the loss towards the tip

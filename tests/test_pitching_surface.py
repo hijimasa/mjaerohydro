@@ -33,10 +33,9 @@ def test_a_wing_pitching_in_flight_has_the_lift_of_the_flow_at_three_quarters_of
     pushed = DENSITY * math.pi * CHORD ** 2 / 4.0 * SPAN * rate * SPEED
     force, torque = wrench([-SPEED, 0.0, 0.0], [0.0, rate, 0.0], **KINDS[kind])
     assert abs(force[2] / -(lift + pushed) - 1.0) < 0.01
-    # About the quarter of the chord that push alone is the pi/8 rho U c^3 rate of the books.
-    # A section's lift is at that quarter; the plate's, in one piece, a little behind, and adds.
-    book = -math.pi / 8.0 * DENSITY * SPEED * CHORD ** 3 * rate * SPAN
-    assert abs(torque[1] / book - 1.0) < 0.01 if kind == "elements" else torque[1] < book
+    # About the quarter of the chord that push alone is the pi/8 rho U c^3 rate of the books;
+    # the plate's lift, a little behind the quarter of the chord, adds to it.
+    assert torque[1] < -math.pi / 8.0 * DENSITY * SPEED * CHORD ** 3 * rate * SPAN
     up, back = wrench([-SPEED, 0.0, 0.0], [0.0, -rate, 0.0], **KINDS[kind])
     np.testing.assert_allclose([up[2], back[1]], [-force[2], -torque[1]], rtol=1e-9)  # nose up: the other way
 
@@ -44,7 +43,9 @@ def test_a_wing_pitching_in_flight_has_the_lift_of_the_flow_at_three_quarters_of
 def test_on_the_lifting_line_the_downwash_takes_its_part_of_that_lift():
     rate = 0.5
     pushed = DENSITY * math.pi * CHORD ** 2 / 4.0 * SPAN * rate * SPEED
-    force, _ = wrench([-SPEED, 0.0, 0.0], [0.0, rate, 0.0], **KINDS["lifting line"])
+    force, torque = wrench([-SPEED, 0.0, 0.0], [0.0, rate, 0.0], **KINDS["lifting line"])
+    # (A section's lift is at the quarter of its chord: the torque there is the push's alone.)
+    assert abs(torque[1] / (-math.pi / 8.0 * DENSITY * SPEED * CHORD ** 3 * rate * SPAN) - 1.0) < 0.01
     still, _ = wrench([-SPEED, 0.0, -0.5 * CHORD * rate], [0.0, 0.0, 0.0], **KINDS["lifting line"])
     assert abs((force[2] + pushed) / still[2] - 1.0) < 0.01  # as a wing in that flow, not turning
 

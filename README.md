@@ -200,7 +200,12 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 - `MujocoFluids` works out where the bodies are and how they move from `qpos` and `qvel` before the
   forces (what `mj_step` leaves in the data is a step old). `fresh=False` takes the data as it is.
 - A capsule or an ellipsoid cannot be a `Float` (it is left out, with a note).
-- A wing in one piece and a wing in elements are two models. In one piece it is Khan and Nahon's
+- A wing in elements without induced velocities (`NONE`) is the wing in one piece, cut along its
+  span: the same plate, with the drag that comes of the wing's lift in its coefficients, the lift
+  spread over the elements as the lifting line spreads it, and of a difference along the span the
+  share the downwash leaves. It is for what one piece cannot have: a chord that narrows, twist, the
+  unsteady effects.
+- A wing in one piece and a wing in elements with `PRANDTL` are two models. In one piece it is Khan and Nahon's
   thin plate: the lift slope of the finite wing from a formula of the aspect ratio, and the force
   square to the plate, so the drag below the stall is about CL tan(alpha). In elements with `PRANDTL`
   the sections are aerofoils (drag 0.01 alpha^2 over the friction) on a lifting line, which gives

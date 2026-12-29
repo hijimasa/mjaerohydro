@@ -36,11 +36,11 @@ def test_a_wing_in_a_head_wind(backend):
     np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * (0.018238 + CAMBER), 0.0], atol=2e-4)
 
 
-def test_blade_elements_carry_the_same_lift(backend):
+def test_elements_without_induced_velocities_are_the_wing_in_one_piece(backend):
     surfaces = AeroSurfaces([dataclasses.replace(WING, num_elements=8, induced_velocity_model=NONE)], backend=backend)
     force, torque = (backend.to_numpy(x)[0, 0] for x in surfaces.calculate(*level(backend, [-20.0, 0.0, 0.0]), 0.02))
-    np.testing.assert_allclose(force, [-3.982, 0.0, 60.004], atol=1e-3)
-    np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * 0.5 * np.pi * np.radians(4.0), 0.0], atol=1e-3)  # the camber's, nose down
+    np.testing.assert_allclose(force, [-264.6 * 0.025383, 0.0, 264.6 * 0.226772], atol=2e-4)  # with the drag that comes of the lift
+    np.testing.assert_allclose(torque, [0.0, 264.6 * 0.6 * (0.018238 + CAMBER), 0.0], atol=2e-4)
 
 
 def test_many_environments_at_once(backend):
