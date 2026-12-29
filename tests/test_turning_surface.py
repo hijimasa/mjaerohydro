@@ -96,16 +96,55 @@ def test_elements_without_induced_velocities_are_the_same_finite_wing():
 
 
 def test_the_spread_of_the_lift_over_the_elements_keeps_the_wings_lift():
-    from mjaerohydro.aero import elements_of_a_finite_wing
+    from mjaerohydro.aero import elements_of_a_finite_wing  # noqa
 
     n = 12
     y = (np.arange(n) + 0.5) * SPAN / n - 0.5 * SPAN
     width = np.full(n, SPAN / n)
     for taper in (1.0, 0.5):
         chord = CHORD * (1.0 - (1.0 - taper) * np.abs(2.0 * y / SPAN))
-        loading, share = elements_of_a_finite_wing(y, width, chord, SPAN, 2.0 * math.pi, WING_SLOPE)
+        loading, share, _ = elements_of_a_finite_wing(y, width, chord, np.zeros(n), SPAN, 2.0 * math.pi, WING_SLOPE)
         assert abs(float(np.sum(loading * chord * width) / np.sum(chord * width)) - 1.0) < 1e-12
         assert 0.6 < share < 1.0
         # A wing of one chord is loaded less towards its tips; one that narrows to half has,
         # for its chord there, more to carry outboard (which is why such wings stall there first).
         assert loading[0] < loading[n // 2] if taper == 1.0 else loading[1] > loading[n // 2]
+
+
+def lift_of(**spec):
+    flow = [-SPEED * math.cos(math.radians(2.0)), 0.0, SPEED * math.sin(math.radians(2.0))]
+    return wrench(flow, [0.0, 0.0, 0.0], num_elements=24, **spec)[0][2]
+
+
+def test_a_twisted_or_narrowing_wing_lifts_as_on_the_lifting_line():
+    # The plate's slope of the finite wing is 3 % under the lifting line's at this aspect ratio:
+    # with twist, and with a chord that narrows to half, by the same 3 %.
+    for taper in (1.0, 0.5):
+        level = lift_of(induced_velocity_model=NONE, taper_ratio=taper) / lift_of(induced_velocity_model=PRANDTL, taper_ratio=taper)
+        assert 0.95 < level < 0.99
+        for root, tip in ((0.0, -4.0), (3.0, -3.0), (2.0, 2.0)):
+            kw = dict(taper_ratio=taper, twist_root=root, twist_tip=tip)
+            ratio = lift_of(induced_velocity_model=NONE, **kw) / lift_of(induced_velocity_model=PRANDTL, **kw)
+            assert abs(ratio / level - 1.0) < 0.01
+
+
+def test_of_washout_less_is_felt_at_the_tips_and_some_in_the_middle():
+    from mjaerohydro.aero import elements_of_a_finite_wing
+
+    n = 24
+    y = (np.arange(n) + 0.5) * SPAN / n - 0.5 * SPAN
+    width, chord = np.full(n, SPAN / n), np.full(n, CHORD)
+    even = elements_of_a_finite_wing(y, width, chord, np.full(n, 0.05), SPAN, 2.0 * math.pi, WING_SLOPE)[2]
+    np.testing.assert_allclose(even, 0.05, rtol=1e-9)  # the same twist all along is an angle of attack
+    washout = -0.07 * np.abs(2.0 * y / SPAN)
+    felt = elements_of_a_finite_wing(y, width, chord, washout, SPAN, 2.0 * math.pi, WING_SLOPE)[2]
+    assert washout[0] < felt[0] < 0.0 and felt[n // 2] < washout[n // 2] < 0.0
+
+
+def test_the_aspect_ratio_of_a_wing_that_narrows_is_that_of_its_area():
+    from mjaerohydro import MOMENTUM
+
+    assert abs(Surface(chord=0.3, span=1.6, num_elements=8, taper_ratio=0.5).effective_aspect_ratio() - 1.6 / 0.225) < 1e-12
+    assert abs(Surface(chord=0.3, span=1.6, taper_ratio=0.5).effective_aspect_ratio() - 1.6 / 0.3) < 1e-12  # in one piece: no taper
+    assert abs(Surface(chord=0.3, span=1.6, num_elements=8, taper_ratio=0.5, induced_velocity_model=MOMENTUM).effective_aspect_ratio() - 1.6 / 0.3) < 1e-12
+    assert Surface(chord=0.3, span=1.6, num_elements=8, taper_ratio=0.5, auto_aspect_ratio=False, aspect_ratio=4.0).effective_aspect_ratio() == 4.0

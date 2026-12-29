@@ -91,7 +91,7 @@ turn it from there.
 
 | | Default | |
 |---|---|---|
-| `chord`, `span` | 1, 1 | [m]. The aspect ratio is span / chord unless `auto_aspect_ratio=False` and `aspect_ratio` |
+| `chord`, `span` | 1, 1 | [m]. The aspect ratio is span^2 / area (span / chord; with `taper_ratio` in elements, span / the mean chord) unless `auto_aspect_ratio=False` and `aspect_ratio` |
 | `lift_slope` | 6.28 | of the section [1/rad]; corrected for the aspect ratio |
 | `zero_lift_aoa` | 0 | [deg] |
 | `stall_angle_high_air`, `_low_air`, `_high_water`, `_low_water` | 15, -15, 12, -12 | [deg] |
@@ -204,7 +204,10 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   span: the same plate, with the drag that comes of the wing's lift in its coefficients, the lift
   spread over the elements as the lifting line spreads it, and of a difference along the span the
   share the downwash leaves. It is for what one piece cannot have: a chord that narrows, twist, the
-  unsteady effects.
+  unsteady effects. Of the twist, too, each element feels what the lifting line leaves of it: the
+  same twist all along as it is, of washout less at the tips and some in the middle. With twist or
+  a chord narrowing to half, such a wing lifts as on the lifting line, but for the 3 % by which the
+  plate's slope of the finite wing is under the lifting line's.
 - A wing in one piece and a wing in elements with `PRANDTL` are two models. In one piece it is Khan and Nahon's
   thin plate: the lift slope of the finite wing from a formula of the aspect ratio, and the force
   square to the plate, so the drag below the stall is about CL tan(alpha). In elements with `PRANDTL`

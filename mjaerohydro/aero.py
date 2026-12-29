@@ -83,7 +83,12 @@ class SurfaceSpec:
     wagner_time_constant: float = 4.0
 
     def effective_aspect_ratio(self) -> float:
-        return self.span / self.chord if self.auto_aspect_ratio else self.aspect_ratio
+        """span^2 / area. (A wing in elements may narrow towards its tips: its area is that
+        of its mean chord. A rotor's blade, MOMENTUM, is taken by its chord at the root.)"""
+        if not self.auto_aspect_ratio:
+            return self.aspect_ratio
+        narrows = self.num_elements > 1 and self.induced_velocity_model != MOMENTUM
+        return self.span / (self.chord * (0.5 * (1.0 + self.taper_ratio) if narrows else 1.0))
 
     def legacy_fluid_density(self) -> float:
         return self.water_density if self.fluid_medium == WATER else self.air_density
@@ -142,24 +147,30 @@ def span_loading(span, chord, lift_slope, elements=60):
     return at / float(np.sum(at * shares))
 
 
-def elements_of_a_finite_wing(position, width, chord, span, lift_slope, wing_slope):
+def elements_of_a_finite_wing(position, width, chord, twist, span, lift_slope, wing_slope):
     """For a wing in elements without induced velocities, what the lifting line would do to
     it: how the lift is spread over the elements (they have the slope of the finite wing, which
-    is for the wing as a whole), and the share of a difference along the span that is felt.
-    position, width, chord: of the elements, (E,). Returns ((E,) which keeps the wing's lift
-    in level flight what it is, the share)."""
-    y, b, c = (np.asarray(v, dtype=float) for v in (position, width, chord))
+    is for the wing as a whole), the share of a difference along the span that is felt, and
+    the twist that is felt - the angle each element would have to be set at, with the wing's
+    slope and that spread, to carry what it carries on the lifting line by the wing's twist
+    (a twist that is the same all along is felt as it is; of washout towards the tips, less at
+    the tips and some of it in the middle). position, width, chord, twist [rad]: of the
+    elements, (E,). Returns ((E,) which keeps the wing's lift in level flight what it is, the
+    share, (E,))."""
+    y, b, c, t = (np.asarray(v, dtype=float) for v in (position, width, chord, twist))
     if span <= 0.0 or len(y) < 2 or float(np.min(c)) <= 0.0 or abs(wing_slope) < 1e-12:
-        return np.ones(len(y)), 1.0
+        return np.ones(len(y)), 1.0, t
     fine = max(60, 2 * len(y))
     at = (np.arange(fine) + 0.5) * span / fine - 0.5 * span
     chord_at = np.interp(at, y, c)  # (as the elements have it; even beyond the outermost's middle)
     _, solve = lifting_line(at, np.full(fine, span / fine), chord_at, lift_slope)
-    loading = np.interp(y, at, (solve @ np.ones(fine)) / chord_at)
+    level = solve @ (0.5 * chord_at * lift_slope)  # the circulations a radian of angle of attack
+    loading = np.interp(y, at, level / chord_at)
     loading = loading * float(np.sum(c * b)) / float(np.sum(loading * c * b))
     line = float(np.sum((solve @ (0.5 * chord_at * lift_slope * at)) * at) * span / fine)
     strips = float(np.sum(0.5 * c * wing_slope * loading * y * y * b))
-    return loading, line / strips
+    felt = np.interp(y, at, (solve @ (0.5 * chord_at * lift_slope * np.interp(at, y, t))) / level)
+    return loading, line / strips, felt
 
 
 class AeroSurfaces:
@@ -240,14 +251,15 @@ class AeroSurfaces:
         self.e_area = self.e_chord * self.e_span
         self.e_valid = xp.bools(valid)
         # A wing in elements without induced velocities is a finite wing all the same.
-        e_loading, e_uneven = np.ones((S, E)), np.ones(S)
+        e_loading, e_uneven, e_felt = np.ones((S, E)), np.ones(S), np.array(twist, dtype=float)
         for k, sp in enumerate(self.specs):
             n = sp.num_elements
             if n > 1 and sp.induced_velocity_model == NONE:
                 ar = sp.effective_aspect_ratio()
-                e_loading[k, :n], e_uneven[k] = elements_of_a_finite_wing(
-                    pos[k][:n], espan[k][:n], chord[k][:n], sp.span, sp.lift_slope, sp.lift_slope * ar / (ar + 2.0 * (ar + 4.0) / (ar + 2.0)))
-        self.e_loading, self.e_uneven = xp.array(e_loading), xp.array(e_uneven)
+                e_loading[k, :n], e_uneven[k], e_felt[k, :n] = elements_of_a_finite_wing(
+                    pos[k][:n], espan[k][:n], chord[k][:n], twist[k][:n], sp.span, sp.lift_slope,
+                    sp.lift_slope * ar / (ar + 2.0 * (ar + 4.0) / (ar + 2.0)))
+        self.e_loading, self.e_uneven, self.e_twist_felt = xp.array(e_loading), xp.array(e_uneven), xp.array(e_felt)
         self.plain = xp.bools([sp.num_elements > 1 and sp.induced_velocity_model == NONE for sp in self.specs])
         self.e_count = xp.array([float(max(s.num_elements, 1)) for s in self.specs])
         # Wings (PRANDTL, SIMPLE_WAKE): the lifting line of each, padded with elements of no effect.
@@ -574,6 +586,7 @@ class AeroSurfaces:
         rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left: nose down
         section = xp.where(self.lifting, self.lift_slope, d["slope"])[..., None]
         plain = self.plain[..., None]  # (S, 1): a finite wing without induced velocities
+        twist_now = self.e_twist + xp.zeros((B, 1, 1))
         if bool(self.plain.any()):
             # As for a wing in one piece (_quasi_steady): of a difference along the span of
             # what the lift goes with, only the share is felt that the downwash leaves.
@@ -582,6 +595,8 @@ class AeroSurfaces:
             lean = (xp.sin(d["zero"]) / xp.cos(d["zero"]))[..., None]
             middle = xp.sum(fluid * up, -1)[..., None] + xp.sum(fluid * forward, -1)[..., None] * lean
             ly = xp.where(plain, middle + (ly + lz * lean - middle) * share - lz * lean, ly)
+            # And of the wing's twist what the lifting line leaves; all of it with the flow off.
+            twist_now = xp.where(plain, self.e_twist_felt + (self.e_twist - self.e_twist_felt) * off, twist_now)
         ly = ly + (self._met_while_pitching(origin_y, lz, rate, self.e_chord, d, section, True, (E,), self.e_twist) - origin_y)
         velocity = xp.stack([lx, ly, lz], -1)
         moving = (xp.sum(velocity * velocity, -1) >= 0.0001) & valid
@@ -663,7 +678,7 @@ class AeroSurfaces:
 
         # The forces.
         effective = velocity + induced
-        aoa = xp.atan2(effective[..., 1], -effective[..., 2]) + self.e_twist
+        aoa = xp.atan2(effective[..., 1], -effective[..., 2]) + twist_now
         cl, cd, cm, flow_off = self._coefficients(aoa, slope * tip_loss, d, True, extra=(E,))
         e_area = self.e_area + xp.zeros((B, 1, 1))
         if bool(self.plain.any()):
