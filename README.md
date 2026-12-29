@@ -186,9 +186,23 @@ place of what other terms wrote for the same bodies.
 - A surface on `AUTO` that hits the water fast meets 800 times the density from one step to the next;
   expect the simulation to need small steps there.
 - A capsule or an ellipsoid cannot be a `Float` (it is left out, with a note).
-- A wing in one piece has the finite wing's lift slope and induced drag from formulas of the aspect
-  ratio; in elements with `PRANDTL` they come from the lifting line (section lift slope, horseshoe
-  vortices). The two agree within a few per cent in steady level flight. Six elements are enough.
+- A wing in one piece and a wing in elements are two models. In one piece it is Khan and Nahon's
+  thin plate: the lift slope of the finite wing from a formula of the aspect ratio, and the force
+  square to the plate, so the drag below the stall is about CL tan(alpha). In elements with `PRANDTL`
+  the sections are aerofoils (drag 0.01 alpha^2 over the friction) on a lifting line, which gives
+  the downwash and the induced drag. Below the stall the two lift the same within a few per cent,
+  but the plate drags more (CD 0.12 against 0.05 at 10 degrees, aspect ratio 6). Past the stall
+  both are the same flat plate (CD 1.2 broadside). Six elements are enough.
+- The lifting line is for wings of an aspect ratio of 3 or more. The sections stall at their own
+  angle in the downwash, so a wing in elements stalls a few degrees later than one in one piece.
+- The added mass (`enable_unsteady_effects`, wings in elements) is a thin plate's: the fluid of a
+  cylinder about the chord, held against a change of the flow along the plate's normal, at the
+  middle of the chord. In water that is far more than a fin weighs (16 kg for 0.2 m x 0.5 m); the
+  force is then taken as that of body and water moving as one, with the mass of the body the
+  surface is on. A surface far from that body's centre of mass turns it more easily than this
+  allows for.
+- Nothing holds the forces back: no limit of speed, no smoothing. A body thrown tumbling at
+  25 m/s in a wind stays stable at a physics step of 2 ms; only the water remains stiff (above).
 - `MOMENTUM` (rotors) has not been checked against anything but the C++ it was ported from.
 
 ## Examples

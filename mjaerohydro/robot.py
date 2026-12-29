@@ -57,7 +57,7 @@ class RobotFluids:
         self.num_envs = num_envs
         self.water, self.wind, self.current = water, wind, current
         s = self.settings
-        self.aero = AeroSurfaces(surfaces, controller_density, num_envs, xp) if len(surfaces) else None
+        self.aero = AeroSurfaces(surfaces, controller_density, num_envs, xp, body_mass=layout.surface_group_mass.sum(-1)) if len(surfaces) else None
         self.floats = FloatingBodies(floats, num_envs, xp) if len(floats) else None
         self.body_root = xp.index(layout.body_root)
         if self.aero:

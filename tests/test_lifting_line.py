@@ -129,3 +129,60 @@ def test_environments_and_surfaces_do_not_mix(backend):
             one = lambda v: xp.array([[v]])
             f, _ = alone.calculate(one([-speed, 0.0, 0.0]), one(forward), one([0.0, 1.0, 0.0]), one(up), one([0.0, 0.0, 0.0]), 0.02)
             np.testing.assert_allclose(together[b, k], xp.to_numpy(f)[0, 0], rtol=1e-9, atol=1e-9)
+
+
+def test_a_step_moves_what_the_surfaces_remember_on_by_one_step(backend):
+    # The wake of a "simple wake" comes with exp(-t / 0.15 s): after one step of 0.02 s it is
+    # 1 - exp(-0.02 / 0.15) of what it comes to, after two 1 - exp(-0.04 / 0.15).
+    xp = backend
+    surfaces = AeroSurfaces([dataclasses.replace(WING, induced_velocity_model=SIMPLE_WAKE)], backend=backend)
+    one = lambda v: xp.array([[v]])
+    forward, up = [math.cos(ALPHA), 0.0, math.sin(ALPHA)], [-math.sin(ALPHA), 0.0, math.cos(ALPHA)]
+    wash = []
+    for _ in range(400):
+        surfaces.step(one([15.0, 0.0, 0.0]), one(forward), one([0.0, 1.0, 0.0]), one(up), one([0.0, 0.0, 0.0]), 0.02)
+        wash.append(float(xp.to_numpy(surfaces.state["wake_induced"])[0, 0, 5, 1]))
+    assert wash[-1] < -0.1
+    np.testing.assert_allclose([wash[0] / wash[-1], wash[1] / wash[-1]], [1.0 - math.exp(-0.02 / 0.15), 1.0 - math.exp(-0.04 / 0.15)], rtol=1e-6)
+
+
+def polar(backend, spec, degrees, speed=10.0):
+    """CL and CD of a wing at each angle of attack."""
+    xp, out = backend, []
+    area, q = spec.chord * spec.span, 0.5 * 1.225 * speed**2
+    for deg in degrees:
+        a, one = math.radians(deg), lambda v: xp.array([[v]])
+        surfaces = AeroSurfaces([spec], backend=backend)
+        force, _ = surfaces.calculate(one([-speed, 0.0, 0.0]), one([math.cos(a), 0.0, math.sin(a)]), one([0.0, 1.0, 0.0]),
+                                      one([-math.sin(a), 0.0, math.cos(a)]), one([0.0, 0.0, 0.0]), 0.02)
+        force = xp.to_numpy(force)[0, 0]
+        out.append((force[2] / (q * area), -force[0] / (q * area)))
+    return np.array(out)
+
+
+@pytest.mark.parametrize("elements, model", [(1, PRANDTL), (8, NONE), (8, PRANDTL), (8, SIMPLE_WAKE)])
+@pytest.mark.parametrize("ar", [1.0, 6.0])
+def test_broadside_to_the_flow_a_wing_is_a_flat_plate(backend, elements, model, ar):
+    # Khan and Nahon: a normal force coefficient of 1.98, less for a short span (1.17 for a square plate).
+    spec = SurfaceSpec(chord=0.3, span=0.3 * ar, num_elements=elements, induced_velocity_model=model)
+    (cl, cd), = polar(backend, spec, [90.0])
+    assert abs(cl) < 1e-6 and abs(cd / (1.98 * (1.0 - 0.41 * (1.0 - math.exp(-17.0 / ar)))) - 1.0) < 1e-3
+
+
+@pytest.mark.parametrize("ar", [3.0, 6.0, 10.0])
+def test_through_the_stall_the_lifting_line_goes_over_to_the_plate(backend, ar):
+    spec = SurfaceSpec(chord=0.3, span=0.3 * ar, num_elements=8)
+    line = polar(backend, spec, np.arange(0.0, 91.0, 1.0))
+    piece = polar(backend, dataclasses.replace(spec, num_elements=1), np.arange(0.0, 91.0, 1.0))
+    assert np.all(np.isfinite(line)) and np.all(line[:, 1] > 0.0)
+    assert np.abs(np.diff(line[:, 0])).max() < 0.2  # no leaps from one degree to the next
+    np.testing.assert_allclose(line[45:], piece[45:], atol=0.08)  # deep in the stall: the plate's coefficients
+    assert line[:, 0].max() > piece[:, 0].max()  # the sections stall at their own angle, the downwash off
+
+
+def test_no_speed_is_too_fast(backend):
+    lift = [flight(backend, WING, speed=v, roll_rate=r)[0][0] for v, r in ((50.0, 0.0), (150.0, 0.0), (300.0, 0.0))]
+    np.testing.assert_allclose([lift[1] / lift[0], lift[2] / lift[0]], [9.0, 36.0], rtol=1e-9)
+    # A wing spinning about its length at 40 rad/s: the tips meet the air at 36 m/s.
+    slow, fast = (flight(backend, dataclasses.replace(WING, induced_velocity_model=NONE), speed=0.5, roll_rate=r)[2][0] for r in (20.0, 40.0))
+    assert fast < 1.5 * slow < 0.0

@@ -213,3 +213,27 @@ def test_many_environments_on_torch_are_each_the_one_on_numpy():
     got = many.wrench(state, torch.zeros(5, dtype=torch.float64)).numpy()
     assert not notes and np.abs(one).max() > 1.0
     np.testing.assert_allclose(got, np.broadcast_to(one, got.shape), rtol=1e-9, atol=1e-9)
+
+
+def test_a_fin_in_water_starts_as_slowly_as_the_water_it_takes_along_lets_it():
+    # A plate of 0.2 m x 0.5 m in water takes pi * 0.1^2 * 0.5 * 1027 = 16.1 kg along, on a body
+    # of 2 kg. Pushed square to itself with 2 N it gains 2 / 18.1 = 0.11 m/s a second, not 1.
+    # (The site is a quarter of the chord ahead of the body's middle: the water pushes back at the
+    # middle of the chord, and the plate does not turn.)
+    from mjaerohydro import NONE, WATER
+
+    model = mujoco.MjModel.from_xml_string('''<mujoco><option timestep="0.002" gravity="0 0 0"/><worldbody><body name="fin"><freejoint/>
+<inertial pos="0 0 0" mass="2" diaginertia="0.1 0.1 0.1"/><site name="plate" pos="0.05 0 0"/></body></worldbody></mujoco>''')
+    plate = Surface(site="plate", chord=0.2, span=0.5, fluid_medium=WATER, num_elements=4, induced_velocity_model=NONE,
+                    enable_unsteady_effects=True, enable_wagner_lag=False)
+    fluids = MujocoFluids(model, surfaces=[plate])
+    data = mujoco.MjData(model)
+    speeds = {}
+    for step in range(1, 151):
+        fluids.apply(data)
+        data.qfrc_applied[2] = 2.0
+        mujoco.mj_step(model, data)
+        speeds[step] = data.qvel[2]
+    gained = (speeds[150] - speeds[50]) / 0.2  # (after the first steps, in which the water has yet to be felt)
+    assert abs(gained / (2.0 / (2.0 + math.pi * 0.01 * 0.5 * 1027.0)) - 1.0) < 0.1
+    assert speeds[150] < 0.1
