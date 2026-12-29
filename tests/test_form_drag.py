@@ -1,0 +1,120 @@
+"""The drag of a floating shape's form in the water, 1/2 rho cd A |u| u on the area it shows its
+motion, against numbers worked out by hand."""
+import math
+
+import numpy as np
+import pytest
+
+mujoco = pytest.importorskip("mujoco")
+
+from mjaerohydro import Float  # noqa: E402
+from mjaerohydro.buoyancy import (BOX, CYLINDER, MESH, SPHERE, BuoyancySpec, Shape, drag_areas)  # noqa: E402
+from mjaerohydro.mujoco import MujocoFluids  # noqa: E402
+from mjaerohydro.water import Extent, WaterSurface, Waves  # noqa: E402
+
+LEVEL = WaterSurface(0.0, Waves(enabled=False), Extent(bounded=False))
+
+
+def body(geom='type="box" size="0.1 0.1 0.1"', mass=4.0, inertia="0.03 0.03 0.03", dt=0.002):
+    return mujoco.MjModel.from_xml_string(f'''<mujoco><option timestep="{dt}"/><worldbody><body name="b"><freejoint/>
+<inertial pos="0 0 0" mass="{mass}" diaginertia="{inertia}"/>
+<geom name="hull" {geom} contype="0" conaffinity="0"/></body></worldbody></mujoco>''')
+
+
+def run(model, density, seconds, z=-5.0, qvel=None, **more):
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=density, **more)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qpos[2] = z
+    if qvel is not None:
+        data.qvel[:] = qvel
+    mujoco.mj_forward(model, data)
+    for _ in range(int(round(seconds / model.opt.timestep))):
+        fluids.apply(data)
+        mujoco.mj_step(model, data)
+        assert np.isfinite(data.qvel).all()
+    return data
+
+
+def test_the_areas_a_shape_shows():
+    spec = lambda kind, size, **more: BuoyancySpec(shape=Shape(kind=kind, size=size, **more))
+    np.testing.assert_allclose(drag_areas(spec(BOX, (0.4, 0.2, 0.1))), np.array([0.02, 0.04, 0.08]) * 1.05)
+    np.testing.assert_allclose(drag_areas(spec(SPHERE, (0.1, 0.0, 0.0))), [0.47 * math.pi * 0.01] * 3)
+    np.testing.assert_allclose(drag_areas(spec(CYLINDER, (0.1, 0.5, 0.0))), [1.17 * 0.1, 1.17 * 0.1, 0.82 * math.pi * 0.01])
+    # A box 0.4 x 0.2 x 0.1 as a mesh shows what the box shows.
+    corners = [(x, y, z) for x in (0.0, 0.4) for y in (0.0, 0.2) for z in (0.0, 0.1)]
+    faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    np.testing.assert_allclose(drag_areas(spec(MESH, (1.0, 1.0, 1.0), vertices=corners, triangles=faces)), [0.02, 0.04, 0.08])
+    one = BuoyancySpec(shape=Shape(kind=BOX, size=(0.4, 0.2, 0.1)), drag_coefficient=0.3)
+    np.testing.assert_allclose(drag_areas(one), np.array([0.02, 0.04, 0.08]) * 0.3)
+
+
+@pytest.mark.parametrize("dt", [0.002, 0.01])
+def test_a_cube_sinks_at_the_speed_its_drag_meets_its_weight_at(dt):
+    # 4 kg of twice the water's density: 19.62 N down against 1/2 1000 1.05 0.04 v2.
+    data = run(body(dt=dt), 2.0, 8.0)
+    assert abs(data.qvel[2] + math.sqrt(19.62 / 21.0)) < 1e-9
+
+
+@pytest.mark.parametrize("geom, k", [
+    ('type="sphere" size="0.1"', 0.5 * 1000 * 0.47 * math.pi * 0.01),
+    ('type="cylinder" size="0.1 0.25"', 0.5 * 1000 * 0.82 * math.pi * 0.01),  # along its axis
+    ('type="cylinder" size="0.1 0.25" euler="90 0 0"', 0.5 * 1000 * 1.17 * 0.1),  # across it
+])
+def test_a_ball_and_a_drum_sink_by_the_areas_they_show(geom, k):
+    data = run(body(geom), 2.0, 8.0, z=-3.0)
+    assert abs(data.qvel[2] + math.sqrt(19.62 / k)) < 1e-6
+
+
+def test_a_drag_coefficient_of_ones_own():
+    data = run(body(), 2.0, 8.0, drag_coefficient=0.3)
+    assert abs(data.qvel[2] + math.sqrt(19.62 / (0.5 * 1000 * 0.3 * 0.04))) < 1e-9
+
+
+def test_a_body_left_to_itself_slows_as_the_square_of_its_speed():
+    # Neither floating nor sinking, at 2 m/s: v = v0 / (1 + k v0 t / m), k = 21.
+    data = run(body(), 1.0, 2.0, qvel=[2.0, 0, 0, 0, 0, 0])
+    assert abs(data.qvel[0] - 2.0 / (1 + 21 * 2.0 * 2.0 / 4)) < 1e-9
+    # Going aslant, a box 0.4 x 0.2 x 0.1 shows of each face what is across the motion.
+    data = run(body('type="box" size="0.2 0.1 0.05"'), 1.0, 2.0, qvel=[1.0, 1.0, 0, 0, 0, 0])
+    k = 0.5 * 1000 * 1.05 * (0.02 + 0.04) / math.sqrt(2)
+    np.testing.assert_allclose(data.qvel[:3], np.array([1.0, 1.0, 0.0]) / (1 + k * math.sqrt(2) * 2.0 / 4), atol=1e-9)
+
+
+def test_a_spinning_cube_is_stopped_by_the_drag_of_its_faces():
+    # About z at 5 rad/s. The cube's parts are taken at s / (2 sqrt 3) from the middle along
+    # each axis (r = s / sqrt 6 from the axis), moving aslant to two faces:
+    # torque = 1/2 rho cd (2 s2 / sqrt 2) w2 r3, and w = w0 / (1 + c w0 t / I).
+    s, w0, inertia = 0.2, 5.0, 0.03
+    c = 0.5 * 1000 * 1.05 * math.sqrt(2) * s * s * (s / math.sqrt(6)) ** 3
+    data = run(body(), 1.0, 2.0, qvel=[0, 0, 0, 0, 0, w0])
+    assert abs(data.qvel[5] - w0 / (1 + c * w0 * 2.0 / inertia)) < 1e-6
+    assert np.abs(data.qvel[:5]).max() < 1e-9
+    # Each face's strips against the water as they meet it, summed along the face, hold with
+    # 4 x 1/2 rho cd s w2 s4 / 32: the parts give three quarters of that.
+    strips = 4 * 0.5 * 1000 * 1.05 * s * s ** 4 / 32
+    assert 0.7 < c / strips < 0.85
+
+
+def test_a_light_body_thrown_into_the_water_comes_to_rest():
+    # 50 g on the same cube: an eighth of the water's weight, at 11 m/s and tumbling. The
+    # drag of the moment would throw it back harder than it came, step after step.
+    data = run(body(mass=0.05, inertia="0.0004 0.0004 0.0004"), 0.05 / 8.0, 6.0, z=-1.0, qvel=[8.0, 0, -8.0, 3.0, 4.0, 5.0])
+    assert np.abs(data.qvel[:3]).max() < 0.5 and abs(data.qpos[2] - 0.1 + 0.2 / 160) < 0.05
+
+
+def test_what_is_out_of_the_water_is_not_held():
+    # Half under (its middle at the level), 0.5 m/s along x: half of the face, 2.625 N, at
+    # the half that is under - s / (2 sqrt 3) below the middle, which heels it.
+    model = body(dt=1e-5)
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL)
+    data = mujoco.MjData(model)
+    data.qvel[0] = 0.5
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    drag = 0.5 * 21 * 0.25
+    np.testing.assert_allclose(data.xfrc_applied[1][[0, 1, 4]], [-drag, 0.0, drag * 0.2 / (2 * math.sqrt(3))], atol=1e-4)
+    # Above the water: nothing.
+    model = body()
+    model.opt.gravity[:] = 0.0
+    data = run(model, 0.5, 1.0, z=3.0, qvel=[0.5, 0, 0, 0, 0, 1.0])
+    assert abs(data.qvel[0] - 0.5) < 1e-12 and abs(data.qvel[5] - 1.0) < 1e-12

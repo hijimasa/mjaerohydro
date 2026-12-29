@@ -13,7 +13,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 | `test_turning_surface.py` | a wing in one piece that turns: rolling in flight and turning about its normal against the lifting line, how the lift is spread along the span, spinning in still air against numbers worked out by hand; elements without induced velocities against the wing in one piece, and with twist and a narrowing chord against the lifting line | 1 to 2 %; 1e-9 in still air |
 | `test_pitching_surface.py` | a wing that turns about its span: in flight against thin aerofoil theory (the flow at three quarters of the chord, the force of the rate), on the lifting line, spinning in still air and broadside against the drag of each place worked out by hand | 1 %; 0.5 % in still air |
 | `test_implicit.py` | a glider thrown into water: steps of 2 ms against steps of 0.2 ms; forces held for ten steps; with the water it takes along; all in water; in air against the forces of the moment; a plate sinking at the speed its weight is met at; a surface fixed to the world | 3 % of the speed, 2 cm; 0.4 % in air; 1e-3 |
-| `test_reference.py` | a boat on waves in wind and current (8 s) in the reference simulator | 3e-14 m (1e-6 allowed) |
+| `test_form_drag.py` | the drag of a floating shape's form: the areas a box, a sphere, a cylinder and a mesh show; sinking, coasting, going aslant and spinning against numbers worked out by hand; half out of the water; a body an eighth of the water's weight thrown in at 11 m/s | 1e-9 m/s (1e-6 where it turns) |
 | `test_mujoco.py` | numbers worked out by hand: sinking, rising, pushed, drifting; a wing's lift and drag; surfaces on sites and bodies, floating geoms (box, sphere, cylinder, mesh) | 2e-3 m/s, 2e-3 N |
 | `test_aero.py`, `test_hydro.py` | numbers worked out by hand; 4096 environments at once | |
 | `test_mjlab.py` | `MjlabFluids` on a stand-in for mjlab's `Simulation` against the CPU side: 3 environments, one reset on the way | 4e-7 of the force in double precision |
@@ -29,10 +29,15 @@ files here are what that C++ gave:
 - `golden/aero.json.gz`, `golden/hydro.json.gz`: its inputs and outputs, step by step, for
   made-up flights and moves. They hold the set-ups as well, so the tests need nothing else.
 - `reference/`: the MuJoCo models of two robots (`*.xml`; `robots.py` says what on them is a
-  wing and what floats), and where that simulator had the boat, without its sail, over time (`trajectories.json`: wind (5, 2, 0) m/s,
-  current (0.3, -0.1, 0) m/s, water at z = 50 m with waves).
+  wing and what floats).
 
 These things here are not as in that C++, on purpose, because it was wrong there:
+
+- What floats meets the drag of its form, 1/2 rho cd A |u| u by its shape and by what of it is
+  under. (There it was slowed by 1 a second of its momentum whatever its shape: a 4 kg cube
+  sank at 4.9 m/s for 0.97.) There is no C++ of this: it is tested against numbers worked out
+  by hand, and the trajectory of a boat in that simulator, which this changes, is no longer
+  compared. The golden file's other figures of the water (buoyancy, resistance) are as before.
 
 - Nothing holds the forces back. (There the forces were worked out twice a step and averaged,
   the turning and the vertical force smoothed over 0.1 s, the coefficients kept from changing

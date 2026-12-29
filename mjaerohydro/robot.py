@@ -341,17 +341,16 @@ class RobotFluids:
         wet = floats.hydrodynamic[..., None]
         force = force + xp.where(wet, self._resistance["force"], 0.0)
         torque = torque + xp.where(wet, self._resistance["torque"] + xp.cross(arm, self._resistance["force"]), 0.0)
-        # The link with what is fixed to it is slowed as far as it is under (1 a second all
-        # under): against the moving of the group's centre of mass through the water, and
-        # against its turning, by the group's inertia about that centre.
-        d = floats.damping(submerged)[..., None]
-        drag = -d * mass[..., None] * (moving - current)
+        # The drag of the shape's form, for what of it is under water.
         rot = state["ximat"][:, self.float_group].reshape((B, L, G, 3, 3))
-        spin = turning[:, :, None, :]
-        local = xp.sum(rot * spin[..., :, None], -2) * self.float_group_inertia
+        turned = xp.stack([rot[..., 0, :], rot[..., 1, :], rot[..., 2, :]], -1)
         r = where - com[:, :, None, :]
-        momentum = xp.sum(rot * local[..., None, :], -1) + self.float_group_mass[..., None] * xp.cross(r, xp.cross(spin, r))
+        eye = xp.array(np.eye(3))
+        inertia = xp.sum((rot * self.float_group_inertia[..., None, :]) @ turned
+                         + self.float_group_mass[..., None, None] * (xp.sum(r * r, -1)[..., None, None] * eye - r[..., :, None] * r[..., None, :]), 2)
+        drag, turn = floats.form_drag(mass, inertia, position, R, com, moving, turning, self.water, time[..., None], lay.timestep,
+                                      1000.0 * s.water_density, self.current)
         force = force + drag
-        torque = torque + xp.cross(arm, drag) - d * xp.sum(momentum, 2)
+        torque = torque + xp.cross(arm, drag) + turn
         live = (inside & (mass > 0.0))[..., None]
         xp.add_at(out, self.float_body, xp.where(live, xp.stack([force[..., k] for k in range(3)] + [torque[..., k] for k in range(3)], -1), 0.0))

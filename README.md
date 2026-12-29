@@ -30,9 +30,9 @@ to `xfrc_applied`.
 
 | Part | State |
 |---|---|
-| The models (`aero.py`, `water.py`, `buoyancy.py`) | agree with a C++ implementation of the same to 1e-14 (aerodynamics, but for the lifting line) and within 1e-9 (water) |
+| The models (`aero.py`, `water.py`, `buoyancy.py`) | agree with a C++ implementation of the same to 1e-14 (aerodynamics, but for the lifting line) and within 1e-9 (water, but for the drag of the form) |
 | The lifting line | agrees with the theory: an elliptic wing's lift, downwash and induced drag within 2 %, a rectangular wing's within 1 % of Glauert's figures (48 elements; 6 elements: 2 % and 3 %) |
-| MuJoCo on the CPU (`mujoco.py`) | a boat on waves moves as in the simulator that C++ runs in, 3e-14 m apart after 8 s |
+| MuJoCo on the CPU (`mujoco.py`) | bodies sink, rise, coast, spin and drift as worked out by hand (a sinking cube's speed to 1e-9 m/s) |
 | mjlab (`mjlab.py`) | **experimental: never run against mjlab.** Written from mjlab 1.6.0's source; tried only on a stand-in (below) |
 | GPU | not run. torch on the CPU is |
 
@@ -115,8 +115,12 @@ cylinder or a mesh. It displaces, all under water:
 | `FROM_GEOMETRY` | the geom's own volume |
 | `EXPLICIT` | `explicit_volume` [m3] |
 
-The body is the one the geom is on, with the bodies fixed to it. In the water it is also slowed (by
-1 a second all under). `hydrodynamic=True` adds the water's resistance, with `hydro=Hydro(...)` for its
+The body is the one the geom is on, with the bodies fixed to it. In the water it meets the drag of
+its form, 1/2 rho cd A |u| u on the area A the shape shows its motion u through the water, taken
+at eight parts of the shape as far as each is under (so turning is held as well, and what is out
+of the water is not). cd is 1.05 for a box, 0.47 for a sphere, 0.82 and 1.17 for a cylinder end on
+and side on, 1 for a mesh; `drag_coefficient=` gives one's own (a streamlined hull: 0.1 or less).
+`hydrodynamic=True` adds the water's resistance, with `hydro=Hydro(...)` for its
 coefficients (`c_pd1`, `c_pd2`, `f_p` for pressure drag, `c_sd1`, `c_sd2`, `f_s` for suction,
 `slamming_power`, `max_acceleration`, `slamming_multiplier`, `air_resistance_coefficient`, and
 `enable_viscous_resistance` / `_pressure_drag` / `_slamming_force` / `_air_resistance`).
@@ -182,6 +186,12 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 
 ## Good to know
 
+- What floats is slowed by the drag of its form only. A body bobbing on the water comes to rest
+  slowly (a cube dropped from 0.3 m still moves 2 cm after 10 s and 2 mm after 30 s): the waves it
+  would make, which take most of that motion away, are not modelled, nor is the water a hull
+  takes along. The pressure and suction of `hydrodynamic=True` are empirical still.
+- The drag of the form is that of the motion at the step's end (under it and all else that acts),
+  so a body much lighter than the water it moves is stopped within a step and not thrown back.
 - One environment costs about as much as a thousand. Working out the forces of four surfaces (one
   of them in six elements) takes 9 ms for one robot with numpy, 1.3 s for 4096 environments (0.5 s
   with torch in single precision, on a laptop CPU); that is done every `aerodynamics_dt`, every tenth
