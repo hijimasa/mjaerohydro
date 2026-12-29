@@ -3,10 +3,10 @@ of environments at once (see NOTICE for where the models come from).
 
 A link's collision shape is cut into (up to) eight voxels, and each pushes up by its share of
 the weight of the water the link displaces, as far as it is under water
-(ArticulationFloatingObject of NaughtyWaterBuoyancy), and meets the water's pressure on its
-faces as it moves (form_drag). A 'hydrodynamic' link also meets the water's resistance
-(HydrodynamicFloatingObject, after MARUS's boat physics): friction along the water's surface,
-and the air's resistance on what is above the water.
+(ArticulationFloatingObject of NaughtyWaterBuoyancy). As it moves it meets the water's
+pressure on its faces and takes water along, and what of it is above the water meets the air
+(form_drag). A 'hydrodynamic' link also meets the water's friction on its wetted skin
+(friction).
 
 Arrays have the environments first and the robot's floating links second: (B, L, ...); the
 voxels come third, padded to eight. R is the link's attitude, (B, L, 3, 3), world from link.
@@ -50,14 +50,10 @@ class Shape:
 
 @dataclass
 class HydroParameters:
-    """HydrodynamicParameters, with its defaults."""
+    """What the water's friction and the air on what is above the water go by."""
 
-    water_density: float = 1027.0  # [kg/m3] of the resistance (the buoyancy takes the water's own)
-    air_density: float = 1.225
+    air_density: float = 1.225  # [kg/m3]
     water_viscosity: float = 0.000001  # [m2/s]
-    air_resistance_coefficient: float = 0.1
-    enable_viscous_resistance: bool = True
-    enable_air_resistance: bool = True
 
 
 @dataclass
@@ -161,6 +157,28 @@ def drag_areas(spec: BuoyancySpec):
     return [cd(DRAG_OF_A_MESH) * float(a) for a in shown]
 
 
+def skin_areas(spec: BuoyancySpec):
+    """The skin of the shape that a motion along it rubs, as three pairs of faces square to
+    the shape's axes [m2]: (3,). A box's faces as they are; a cylinder's ends, and its side as
+    two pairs (right for a motion along it; a sixth too much across); a sphere's by what its
+    friction sums to (3 pi / 16 of its skin, as two pairs); a mesh's triangles by how they
+    face."""
+    shape = spec.shape
+    if shape.kind == BOX:
+        x, y, z = (abs(v) for v in shape.size[:3])
+        return [2.0 * y * z, 2.0 * x * z, 2.0 * x * y]
+    if shape.kind == SPHERE:
+        return [4.0 * math.pi * shape.size[0] ** 2 * 3.0 * math.pi / 32.0] * 3
+    if shape.kind == CYLINDER:
+        side = math.pi * abs(shape.size[0] * shape.size[1])
+        return [side, side, 2.0 * math.pi * shape.size[0] ** 2]
+    vertices = np.asarray(shape.vertices, dtype=float).reshape(-1, 3)
+    facing = np.zeros(3)
+    for t in shape.triangles:
+        facing += 0.5 * np.abs(np.cross(vertices[t[1]] - vertices[t[0]], vertices[t[2]] - vertices[t[0]]))
+    return [float(a) for a in facing]
+
+
 def water_taken_along(spec: BuoyancySpec):
     """The volume of water the shape takes along as it speeds up along each of its own axes
     [m3], all under: (3,). The shape's own volume times the factors of the ellipsoid of its
@@ -256,15 +274,13 @@ class FloatingBodies:
                               if s.shape.kind == MESH and len(s.link_vertices)}
         self.hydrodynamic = flag(lambda s: s.hydrodynamic)
         self.drag_areas = xp.array([drag_areas(s) for s in self.specs])  # (L, 3)
+        self.skin = xp.array([skin_areas(s) for s in self.specs])  # (L, 3)
         self.taken_along = xp.array([water_taken_along(s) for s in self.specs])  # (L, 3)
         voxels = np.array([[list(s.voxels[i]) if i < len(s.voxels) else [0.0, 0.0, 0.0] for i in range(V)] for s in self.specs])
         middle = voxels.sum(1) / np.maximum([len(s.voxels) for s in self.specs], 1)[:, None]
         self.drag_places = xp.array(middle[:, None, :] + (voxels - middle[:, None, :]) * DRAG_PLACE)  # (L, V, 3), in the link's frame
         self.hydro = {name: per(lambda s, name=name: getattr(s.hydro, name)) for name in (
-            "water_density", "air_density", "water_viscosity",
-            "air_resistance_coefficient")}
-        self.enable = {name: flag(lambda s, name=name: getattr(s.hydro, "enable_" + name)) for name in (
-            "viscous_resistance", "air_resistance")}
+            "air_density", "water_viscosity")}
         self.reset()
 
     def reset(self, env_ids=None):
@@ -375,62 +391,60 @@ class FloatingBodies:
 
     # ---- the water's resistance ----------------------------------------------------------
 
-    def hydrodynamics(self, body_mass, link_position, R, centre_of_mass, velocity, angular_velocity, water, time=0.0, dt=0.02,
-                      in_water=None, wind=(0.0, 0.0, 0.0), current=(0.0, 0.0, 0.0)):
-        """HydrodynamicFloatingObject.FixedUpdate without the buoyancy, from one evaluation
-        (every 0.02 s) to the next: the force and the torque about the
-        centre of mass given, (B, L, 3) each. Nothing for a link that is not 'hydrodynamic'.
+    def friction(self, link_position, R, centre_of_mass, velocity, angular_velocity, water, time=0.0, in_water=None,
+                 water_density=1000.0, current=(0.0, 0.0, 0.0)):
+        """The friction of the water on the wetted skin of the 'hydrodynamic' links:
+        1/2 rho cf S |u_t| u_t on each pair of faces of area S (both faces), against what of
+        the motion through the water is along them, u_t. Taken for each voxel's part of the
+        shape as far as it is under, with the motion that part has. cf by the Reynolds number
+        of the body's speed and its length along its motion: the ITTC 1957 line,
+        0.075 / (log10 Re - 2)^2, above 1e6, Blasius's laminar 1.328 / sqrt Re below 1e5, and
+        from the one to the other between. The force and the torque about the centre of mass
+        given, (B, L, 3) each.
 
-        body_mass, centre_of_mass, velocity (of that centre) and angular_velocity: of the
-        link with all that is fixed to it, in the world. in_water: presence()'s word (all in
-        without). wind, current: the air's and the water's own velocity, (3,) or (B, 3) - a
-        voxel under water meets the water as it moves against the current, one above it the
-        air against the wind.
+        in_water: presence()'s word (all in without). current: the water's own velocity,
+        (3,) or (B, 3).
         """
-        xp, st, p = self.xp, self.state, self.hydro
+        xp, p = self.xp, self.hydro
         B, L = self.num_envs, self.L
         with xp.errstate():
-            wind = xp.zeros((B, 1, 3)) + xp.array(wind).reshape((-1, 1, 3))
             current = xp.zeros((B, 1, 3)) + xp.array(current).reshape((-1, 1, 3))
-            points, under, n, standing = self._voxels(link_position, R, water, time)
+            _, under, _, standing = self._voxels(link_position, R, water, time)
             active = self.hydrodynamic & standing & (self.voxel_count > 0.0)
             if in_water is not None:
                 active = active & in_water
-            # The friction coefficient of the ITTC 1957 line, by the body's speed and its
-            # longer side across the water.
-            speed = xp.sqrt(xp.sum((velocity - current) ** 2, -1))
-            across = xp.maximum(self.extent_along(R[..., 0, :]), self.extent_along(R[..., 1, :]))
-            reynolds = speed * across / p["water_viscosity"]
-            turbulent = (speed >= 0.001) & (across >= 0.001) & (reynolds >= 1.0)
-            cf = xp.where(turbulent, 0.075 / (xp.log10(xp.where(turbulent, reynolds, 10.0)) - 2.0) ** 2, 0.0)[..., None]
-            v = lambda x: x[..., None]  # (L,) or (B, L) -> over the voxels
-            area = v(self.face)
-            arm = points - centre_of_mass[:, :, None, :]
-            swing = xp.cross(angular_velocity[:, :, None, :], arm)
-            wet = under > 0.0
-            fluid = xp.where(wet[..., None], current[:, :, None, :], wind[:, :, None, :])
-            moving = velocity[:, :, None, :] + swing - fluid
-            pace2 = xp.sum(moving * moving, -1)
-            pace = xp.sqrt(pace2)
-            safe_pace = xp.where(pace > 0.0, pace, 1.0)
-            fast = pace2 > 0.0001
-            rising = xp.sum(moving * n, -1)
-            cos_theta = xp.where(pace > 0.0, rising / safe_pace, 0.0)  # against the water's normal
-            # Against the moving along the water's surface, by the whole speed.
-            level = moving - rising[..., None] * n
-            along = xp.sqrt(xp.sum(level * level, -1))
-            friction = 0.5 * v(p["water_density"]) * pace2 * area * cf * under
-            force = xp.where((wet & fast & v(self.enable["viscous_resistance"]) & (along > 0.0))[..., None],
-                             -level * (friction / xp.where(along > 0.0, along, 1.0))[..., None], 0.0)
-            # What is above the water meets the air.
-            air = moving * (-0.5 * v(p["air_density"]) * pace * area * v(p["air_resistance_coefficient"]))[..., None]
-            force = xp.where(wet[..., None], force, xp.where((fast & v(self.enable["air_resistance"]))[..., None], air, 0.0))
-            live = (self.voxel_valid & active[..., None] & xp.isfinite(xp.sum(force, -1)))[..., None]
-            force = xp.where(live, force, 0.0)
+            under = xp.where(self.voxel_valid & active[..., None], under, 0.0)
+            count = xp.where(self.voxel_count > 0.0, self.voxel_count, 1.0)[..., None]
+            through = velocity - current
+            place = link_position[:, :, None, :] + xp.sum(R[:, :, None, :, :] * self.drag_places[:, :, None, :], -1)
+            arm = place - centre_of_mass[:, :, None, :]
+            moving = through[:, :, None, :] + xp.cross(angular_velocity[:, :, None, :], arm)
+            # The Reynolds number: by the speed of the shape's parts (so one that only turns
+            # has one too) and the shape's length along its motion (its longest, if it has none).
+            speed = xp.sqrt(xp.sum(through * through, -1))
+            heading = through / xp.where(speed > 0.0, speed, 1.0)[..., None]
+            ahead = xp.sum(R * heading[..., :, None], -2)
+            longest = xp.maximum(xp.maximum(self.extent_along(R[..., 0, :]), self.extent_along(R[..., 1, :])), self.extent_along(R[..., 2, :]))
+            length = xp.where(speed > 0.0, self.extent_along(xp.where((speed > 0.0)[..., None], ahead, R[..., 0, :])), longest)
+            parts = xp.sqrt(xp.sum(xp.where(self.voxel_valid[..., None], moving * moving, 0.0), (-2, -1)) / count[..., 0])
+            reynolds = xp.maximum(parts * length / p["water_viscosity"], 1e-9)
+            turbulent = 0.075 / (xp.log10(xp.maximum(reynolds, 1e5)) - 2.0) ** 2
+            laminar = 1.328 / xp.sqrt(reynolds)
+            tripped = xp.clip(xp.log10(reynolds) - 5.0, 0.0, 1.0)
+            cf = laminar + (turbulent - laminar) * tripped
+            shape_axes = R @ xp.stack([self.axes[..., 0, :], self.axes[..., 1, :], self.axes[..., 2, :]], -1)
+            own = xp.sum(shape_axes[:, :, None, :, :] * moving[..., :, None], -2)
+            force = xp.zeros((B, L, self.V, 3))
+            for i in range(3):  # the faces square to the shape's axis i
+                along = xp.stack([own[..., k] * (0.0 if k == i else 1.0) for k in range(3)], -1)
+                pace = xp.sqrt(xp.sum(along * along, -1))
+                force = force - along * (0.5 * water_density * (cf * self.skin[..., i])[..., None] * (under / count) * pace)[..., None]
+            force = xp.sum(shape_axes[:, :, None, :, :] * force[..., None, :], -1)
+            force = xp.where(xp.isfinite(xp.sum(force, -1))[..., None], force, 0.0)
             return xp.sum(force, 2), xp.sum(xp.cross(arm, force), 2)
 
     def form_drag(self, body_mass, inertia, link_position, R, centre_of_mass, velocity, angular_velocity, water, time=0.0, dt=0.0,
-                  water_density=1000.0, current=(0.0, 0.0, 0.0), others=None):
+                  water_density=1000.0, current=(0.0, 0.0, 0.0), others=None, wind=(0.0, 0.0, 0.0)):
         """What the water does to the shape as it moves through it: its pressure on the faces,
         and the water the shape takes along (below). The pressure: on each pair of
         faces 1/2 rho cd A |u_n| u_n against u_n, what of the motion through the water is
@@ -451,6 +465,10 @@ class FloatingBodies:
         this. others: all else that acts on the body as far as it is known (its weight, the
         buoyancy), force and torque about the centre of mass, (B, L, 6) - for the first step,
         when it cannot yet be seen from the motion.
+
+        What of the shape is above the water meets the air in the same way: the pressure on
+        its faces by the air's density and its motion through the air, which has the
+        velocity wind, (3,) or (B, 3). (The air taken along is left out.)
 
         body_mass, inertia ((B, L, 3, 3), about the centre of mass, in the world),
         centre_of_mass, velocity (of that centre) and angular_velocity: of the link with all
@@ -480,6 +498,16 @@ class FloatingBodies:
                            xp.where(self.is_kind[CYLINDER][..., None, None], xp.stack([across, across, xp.abs(own[..., 2])], -1), xp.abs(own)))
             hold = 0.5 * water_density * self.drag_areas[:, None, :] * met * (under / count)[..., None]  # [N s/m] along each axis
             hold = xp.where(xp.isfinite(hold), hold, 0.0)
+            # Above the water, the air: by the motion through it.
+            blown = (xp.zeros((B, 1, 3)) + xp.array(wind).reshape((-1, 1, 3))) - current  # the air's motion through the water
+            in_air = xp.sum(shape_axes[:, :, None, :, :] * (moving - blown[:, :, None, :])[..., :, None], -2)
+            pace = xp.sqrt(xp.sum(in_air * in_air, -1))[..., None] + in_air * 0.0
+            across = xp.sqrt(in_air[..., 0] ** 2 + in_air[..., 1] ** 2)
+            met = xp.where(self.is_kind[SPHERE][..., None, None], pace,
+                           xp.where(self.is_kind[CYLINDER][..., None, None], xp.stack([across, across, xp.abs(in_air[..., 2])], -1), xp.abs(in_air)))
+            dry = xp.where(self.voxel_valid & standing[..., None], 1.0 - under, 0.0)
+            hold_air = 0.5 * self.hydro["air_density"][:, None, None] * self.drag_areas[:, None, :] * met * (dry / count)[..., None]
+            hold_air = xp.where(xp.isfinite(hold_air), hold_air, 0.0)
             # What the parts hold of the body's motion (its velocity and its turning): K.
             back = xp.stack([shape_axes[..., 0, :], shape_axes[..., 1, :], shape_axes[..., 2, :]], -1)
             H = (shape_axes[:, :, None, :, :] * hold[..., None, :]) @ back[:, :, None, :, :]
@@ -491,6 +519,15 @@ class FloatingBodies:
             K[..., :3, 3:] = -xp.sum(H @ skew, 2)
             K[..., 3:, :3] = xp.sum(skew @ H, 2)
             K[..., 3:, 3:] = -xp.sum(skew @ H @ skew, 2)
+            # The same of the air, and what the wind pushes with on a body at rest in the water.
+            H = (shape_axes[:, :, None, :, :] * hold_air[..., None, :]) @ back[:, :, None, :, :]
+            K_air = xp.zeros((B, L, 6, 6))
+            K_air[..., :3, :3] = xp.sum(H, 2)
+            K_air[..., :3, 3:] = -xp.sum(H @ skew, 2)
+            K_air[..., 3:, :3] = xp.sum(skew @ H, 2)
+            K_air[..., 3:, 3:] = -xp.sum(skew @ H @ skew, 2)
+            push = (K_air[..., :, :3] @ (blown + xp.zeros((B, L, 3)))[..., None])[..., 0]
+            K = K + K_air
             eye = xp.array(np.eye(3))
             twist = xp.stack([through[..., k] for k in range(3)] + [angular_velocity[..., k] for k in range(3)], -1)
             mass = body_mass + xp.zeros((B, L))
@@ -513,13 +550,13 @@ class FloatingBodies:
                 taken[..., 3:, 3:] = -(at @ A @ at)
                 before = xp.where((st["drag_known"] & (share >= st["share"]))[..., None, None], st["taken"], taken)
                 had = ((M + before) @ twist[..., None])[..., 0]
-                ahead = xp.solve(M + taken + dt * K, had + dt * others)
+                ahead = xp.solve(M + taken + dt * K, had + dt * (others + push))
                 twist_then = xp.where((free & xp.isfinite(xp.sum(ahead, -1)))[..., None], ahead, twist)
                 given = ((taken @ twist_then[..., None])[..., 0] - (before @ twist[..., None])[..., 0]) / dt
                 st["taken"], st["share"] = taken, share
             else:
                 twist_then, given = twist, 0.0
-            wrench = -(K @ twist_then[..., None])[..., 0] - given
+            wrench = push - (K @ twist_then[..., None])[..., 0] - given
             wrench = xp.where(xp.isfinite(xp.sum(wrench, -1))[..., None], wrench, 0.0)
             st["drag_twist"], st["drag"], st["drag_known"] = twist, wrench, free
             return wrench[..., 0:3], wrench[..., 3:6]

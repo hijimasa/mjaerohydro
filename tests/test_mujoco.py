@@ -21,6 +21,15 @@ def solve(f, lo=0.0, hi=50.0):
     return lo
 
 
+def rub(v, length, skin):
+    """The friction of water on a skin of the given area at v along the given length: by
+    Blasius below a Reynolds number of 1e5, by the ITTC 1957 line above 1e6."""
+    reynolds = max(v, 1e-9) * length / 1e-6
+    tripped = min(max(math.log10(reynolds) - 5, 0.0), 1.0)
+    cf = (1 - tripped) * 1.328 / math.sqrt(reynolds) + tripped * 0.075 / (math.log10(max(reynolds, 1e5)) - 2) ** 2
+    return 0.5 * 1000 * v * v * skin * cf
+
+
 def box(size="0.2 0.2 0.2", mass=4.0):
     return mujoco.MjModel.from_xml_string(f'''<mujoco><option timestep="0.002"/><worldbody><body name="base_link"><freejoint/>
 <inertial pos="0 0 0" mass="{mass}" diaginertia="0.03 0.03 0.03"/>
@@ -47,10 +56,10 @@ def run(model, fluids, seconds, z=0.0, push=None):
 
 @pytest.mark.parametrize("hydro, balance", [
     # A 4 kg cube of twice the water's density: its weight less its buoyancy is 19.62 N, and
-    # the water's pressure on the face it goes on is 1/2 1000 1.05 0.04 v2 = 21 v2. (The
-    # water's resistance adds nothing: no friction on a face met square.)
+    # the water's pressure on the face it goes on is 1/2 1000 1.05 0.04 v2 = 21 v2. The
+    # water's friction is on the four faces along the motion, 0.16 m2.
     (None, lambda v: 19.62 - 21 * v * v),
-    (Hydro(), lambda v: 19.62 - 21 * v * v),
+    (Hydro(), lambda v: 19.62 - 21 * v * v - rub(v, 0.2, 0.16)),
 ])
 def test_a_heavy_cube_sinks_at_the_speed_the_forces_balance_at(hydro, balance):
     model = box()
@@ -61,16 +70,16 @@ def test_a_heavy_cube_sinks_at_the_speed_the_forces_balance_at(hydro, balance):
 def test_a_light_cube_rises_against_the_pressure_on_its_top():
     model = box()
     data = run(model, afloat(model, 0.5, Hydro()), 6.0, z=-40.0)
-    assert abs(data.qvel[2] - solve(lambda v: 39.24 - 21 * v * v)) < 2e-3
+    assert abs(data.qvel[2] - solve(lambda v: 39.24 - 21 * v * v - rub(v, 0.2, 0.16))) < 2e-3
 
 
 @pytest.mark.parametrize("hydro", [None, Hydro()])
 def test_a_box_pushed_level_meets_the_friction_of_the_water(hydro):
-    # Neither floating nor sinking, 0.4 x 0.2 x 0.1 (a voxel's face 0.02 m2), 10 N along x,
-    # against the drag of the form that shows 0.02 m2 (1/2 1000 1.05 0.02 v2).
+    # Neither floating nor sinking, 0.4 x 0.2 x 0.1, 10 N along x, against the pressure on
+    # the face of 0.02 m2 (1/2 1000 1.05 0.02 v2) and the friction on the four faces along
+    # the motion, 0.24 m2: at a Reynolds number of 4e5, between Blasius's and the ITTC line.
     def balance(v):
-        cf = 0.075 / (math.log10(max(v, 1e-9) * 0.4 / 1e-6) - 2) ** 2 if v > 0.01 else 0.0
-        return 10.0 - 10.5 * v * v - (8 * 0.5 * 1027 * v * v * 0.02 * cf if hydro else 0.0)
+        return 10.0 - 10.5 * v * v - (rub(v, 0.4, 0.24) if hydro else 0.0)
 
     model = box("0.4 0.2 0.1")
     data = run(model, afloat(model, 1.0, hydro), 12.0, z=-5.0, push=(10.0, 0.0, 0.0))
@@ -91,7 +100,8 @@ def test_a_drifting_box_goes_with_the_current():
     # Half under, it shows the current half of 0.02 m2 along x and half of 0.04 m2 along y:
     # along each the drag is k u2 against what it is behind by, u, which falls as
     # 1 / (1 / u0 + k t / m).
-    data = run(model, afloat(model, 0.5, current=(0.5, -0.2, 0.0)), 30.0)
+    # (The air goes with the water here: still air would hold the half above the water back.)
+    data = run(model, afloat(model, 0.5, current=(0.5, -0.2, 0.0), wind=(0.5, -0.2, 0.0)), 30.0)
     # (With the water it takes along, half of 1.01 kg along x and of 3.19 kg along y.)
     behind = [1 / (1 / u0 + 0.5 * 1000 * 1.05 * 0.5 * area * 30.0 / (4 + taken / 2)) for u0, area, taken in ((0.5, 0.02, 1.01), (0.2, 0.04, 3.19))]
     # (To 2e-3: the drag is on the half that is under, which heels it a little.)
@@ -173,7 +183,7 @@ def test_a_geom_all_under_water_is_pushed_up_by_the_water_it_displaces(kind, siz
 def test_a_float_named_by_its_body():
     model = mujoco.MjModel.from_xml_string(NATIVE % (-9.81, -2.0, 4, "0.03 0.03 0.03", "box", "0.1 0.1 0.1"))
     data = run(model, MujocoFluids(model, floats=[Float(body="craft", density=2.0, hydrodynamic=True)], water=LEVEL), 8.0, z=-2.0)
-    assert abs(data.qvel[2] + solve(lambda v: 19.62 - 21 * v * v)) < 2e-3
+    assert abs(data.qvel[2] + solve(lambda v: 19.62 - 21 * v * v - rub(v, 0.2, 0.16))) < 2e-3
 
 
 def test_what_cannot_be_found_is_left_out_with_a_note():

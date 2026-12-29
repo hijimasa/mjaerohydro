@@ -11,7 +11,7 @@ for many environments at once.
   added mass). In air, in water, or by where the water's surface is.
 - **Floating and sinking**: a geom cut into eight voxels, each pushing up as far as it is under
   water; level water or waves; wind and current.
-- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), friction (ITTC 1957), and the
+- **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), friction on the wetted skin (ITTC 1957), and the
   air on what is above the water.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
   on a CPU or a GPU.
@@ -130,9 +130,14 @@ share of it that is under. That water holds back as the body speeds up, and as m
 goes under it is given the body's motion - the slam of what hits the water, which leaves a body
 of mass m with m / (m + m_a) of its speed. Coming out, the body is not pushed.
 
-`hydrodynamic=True` adds the friction of the water (ITTC 1957) and the air's resistance, with
-`hydro=Hydro(...)` for `air_resistance_coefficient` and `enable_viscous_resistance` /
-`_air_resistance`.
+What of the shape is above the water meets the air in the same way as the rest meets the water:
+the pressure on its faces, by the air's density and the motion through the air (against the wind).
+
+`hydrodynamic=True` adds the friction of the water on the wetted skin: 1/2 rho cf S |u_t| u_t on
+each pair of faces of area S, against what of the motion is along them (a box's four faces along
+its motion, not its ends). cf goes by the Reynolds number of the body's speed and its length along
+its motion: the ITTC 1957 line above 1e6, Blasius's laminar value below 1e5, from the one to the
+other between. `hydro=Hydro(air_density=.., water_viscosity=..)` changes those two.
 
 ### `Water`, wind and current
 
@@ -207,6 +212,11 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 - The pressure on a face goes with the square of what meets it square: a cube edge on has a drag
   coefficient of 0.74 (measured: 0.80), and a flat bottom at a small angle to its motion is lifted
   less than a planing hull is (whose lift goes with the angle itself).
+- The friction is small beside the pressure for a blunt shape (a cube sinking at 1 m/s: 0.3 N of
+  21 N); it is what holds a slender hull with a small `drag_coefficient`. The skin is that of the
+  shape (box, cylinder, sphere, mesh) as far as it is under, not of a hull's lines.
+- A cube of half the water's density does not float upright (it settles on an edge), as in a real
+  tank.
 - The water's pressure and the water taken along are those of the motion at the step's end (under it and all else that acts),
   so a body much lighter than the water it moves is stopped within a step and not thrown back.
 - One environment costs about as much as a thousand. Working out the forces of four surfaces (one

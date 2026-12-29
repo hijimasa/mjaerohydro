@@ -9,7 +9,8 @@ import pytest
 mujoco = pytest.importorskip("mujoco")
 
 from mjaerohydro import Float  # noqa: E402
-from mjaerohydro.buoyancy import (BOX, CYLINDER, MESH, SPHERE, BuoyancySpec, Shape, drag_areas, water_taken_along)  # noqa: E402
+from mjaerohydro.buoyancy import (BOX, CYLINDER, MESH, SPHERE, BuoyancySpec, FloatingBodies, Shape, drag_areas, skin_areas,  # noqa: E402
+                                  water_taken_along)
 from mjaerohydro.mujoco import MujocoFluids  # noqa: E402
 from mjaerohydro.water import Extent, WaterSurface, Waves  # noqa: E402
 
@@ -147,8 +148,9 @@ def test_what_is_out_of_the_water_is_not_held():
     data.qvel[0] = 0.5
     mujoco.mj_forward(model, data)
     fluids.apply(data)
-    drag = 0.5 * 21 * 0.25
-    np.testing.assert_allclose(data.xfrc_applied[1][[0, 1, 4]], [-drag, 0.0, drag * 0.2 / (2 * 4 ** (1 / 3))], atol=1e-4)
+    # The half above meets the air as much above the middle, 1.225 / 1000 of that.
+    drag, air = 0.5 * 21 * 0.25, 0.5 * 21 * 0.25 * 1.225e-3
+    np.testing.assert_allclose(data.xfrc_applied[1][[0, 1, 4]], [-drag - air, 0.0, (drag - air) * 0.2 / (2 * 4 ** (1 / 3))], atol=1e-4)
     # Above the water: nothing.
     model = body()
     model.opt.gravity[:] = 0.0
@@ -214,3 +216,76 @@ def test_the_water_does_not_push_out_what_leaves_it():
         fluids.apply(data)
         mujoco.mj_step(model, data)
     assert abs(data.qvel[2] - 3.0) < 1e-9
+
+
+def test_the_skin_a_shape_has():
+    spec = lambda kind, size, **more: BuoyancySpec(shape=Shape(kind=kind, size=size, **more))
+    np.testing.assert_allclose(skin_areas(spec(BOX, (0.4, 0.2, 0.1))), [0.04, 0.08, 0.16])
+    np.testing.assert_allclose(skin_areas(spec(CYLINDER, (0.1, 0.5, 0.0))), [math.pi * 0.05, math.pi * 0.05, 2 * math.pi * 0.01])
+    corners = [(x, y, z) for x in (0.0, 0.4) for y in (0.0, 0.2) for z in (0.0, 0.1)]
+    faces = [(0, 1, 3), (0, 3, 2), (4, 6, 7), (4, 7, 5), (0, 4, 5), (0, 5, 1), (2, 3, 7), (2, 7, 6), (0, 2, 6), (0, 6, 4), (1, 5, 7), (1, 7, 3)]
+    np.testing.assert_allclose(skin_areas(spec(MESH, (1.0, 1.0, 1.0), vertices=corners, triangles=faces)), [0.04, 0.08, 0.16])
+
+
+def rubbed(kind, size, velocity, turning=(0.0, 0.0, 0.0), z=-5.0):
+    bodies = FloatingBodies([BuoyancySpec(shape=Shape(kind=kind, size=size), hydrodynamic=True)])
+    where = np.array([[[0.0, 0.0, z]]])
+    force, torque = bodies.friction(where, np.eye(3)[None, None], where, np.array([[velocity]], dtype=float), np.array([[turning]], dtype=float), 0.0)
+    return force[0, 0], torque[0, 0]
+
+
+def test_the_friction_is_on_the_skin_along_the_motion():
+    ittc = lambda reynolds: 0.075 / (math.log10(reynolds) - 2) ** 2
+    # A hull 4 x 1 x 0.5 at 2 m/s along its length: Re 8e6, on its sides and its bottom and
+    # top (2 x 4 x 0.5 + 2 x 4 x 1 = 12 m2), not on its ends.
+    force, _ = rubbed(BOX, (4.0, 1.0, 0.5), (2.0, 0.0, 0.0))
+    np.testing.assert_allclose(force, [-0.5 * 1000 * ittc(8e6) * 12.0 * 4.0, 0.0, 0.0], atol=1e-9)
+    # Across: Re 2e6, on its ends and its bottom and top (2 x 1 x 0.5 + 2 x 4 x 1 = 9 m2).
+    force, _ = rubbed(BOX, (4.0, 1.0, 0.5), (0.0, 2.0, 0.0))
+    np.testing.assert_allclose(force, [0.0, -0.5 * 1000 * ittc(2e6) * 9.0 * 4.0, 0.0], atol=1e-9)
+    # Half under (its middle at the water): half of it.
+    force, _ = rubbed(BOX, (4.0, 1.0, 0.5), (2.0, 0.0, 0.0), z=0.0)
+    np.testing.assert_allclose(force, [-0.5 * 1000 * ittc(8e6) * 6.0 * 4.0, 0.0, 0.0], atol=1e-9)
+    # A long cylinder along its axis: its side, 2 pi r l.
+    force, _ = rubbed(CYLINDER, (0.1, 5.0, 0.0), (0.0, 0.0, 2.0), z=-9.0)
+    np.testing.assert_allclose(force, [0.0, 0.0, -0.5 * 1000 * ittc(1e7) * 2 * math.pi * 0.1 * 5.0 * 4.0], atol=1e-9)
+    # A sphere: 3 pi / 16 of its skin, what the friction all over it sums to.
+    force, _ = rubbed(SPHERE, (0.5, 0.0, 0.0), (2.0, 0.0, 0.0))
+    np.testing.assert_allclose(force, [-0.5 * 1000 * ittc(2e6) * 4 * math.pi * 0.25 * 3 * math.pi / 16 * 4.0, 0.0, 0.0], atol=1e-9)
+
+
+def test_a_slow_small_body_has_a_laminar_skin():
+    # 0.2 m at 0.1 m/s: Re 2e4, Blasius's 1.328 / sqrt Re, on 4 x 0.04 m2.
+    force, _ = rubbed(BOX, (0.2, 0.2, 0.2), (0.1, 0.0, 0.0))
+    np.testing.assert_allclose(force, [-0.5 * 1000 * 1.328 / math.sqrt(2e4) * 0.16 * 0.01, 0.0, 0.0], atol=1e-12)
+    # At rest: none, and nothing that is not a number.
+    force, torque = rubbed(BOX, (0.2, 0.2, 0.2), (0.0, 0.0, 0.0))
+    assert (force == 0.0).all() and (torque == 0.0).all()
+
+
+def test_a_body_that_only_turns_is_rubbed_too():
+    force, torque = rubbed(BOX, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0), turning=(0.0, 0.0, 2.0))
+    assert np.abs(force).max() < 1e-9 and abs(torque[0]) < 1e-9 and abs(torque[1]) < 1e-9
+    assert -5.0 < torque[2] < -0.5
+
+
+def test_the_wind_pushes_what_is_above_the_water():
+    # Half out of the water in a wind of 10 m/s: the air on the upper half and the water on
+    # the lower one, on the same area with the same cd, meet at
+    # u = 10 / (1 + sqrt(1000 / 1.225)). (A slab: a cube of half the water's density does
+    # not float upright.)
+    model = body(mass=4e6, inertia="3e4 3e4 3e4")  # (heavy enough to stay at rest)
+    model.opt.gravity[:] = 0.0
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL, wind=(10.0, 0.0, 0.0))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    fluids.apply(data)
+    np.testing.assert_allclose(data.xfrc_applied[1][0], 0.5 * 1.225 * 1.05 * 0.02 * 100.0, rtol=1e-4)  # at rest: 1.29 N
+    model = body('type="box" size="0.3 0.3 0.05"', mass=18.0, inertia="0.555 0.555 1.08")
+    fluids = MujocoFluids(model, floats=[Float(geom="hull", density=0.5)], water=LEVEL, wind=(10.0, 0.0, 0.0))
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    for _ in range(30000):
+        fluids.apply(data)
+        mujoco.mj_step(model, data)
+    assert abs(data.qvel[0] / (10.0 / (1 + math.sqrt(1000 / 1.225))) - 1) < 1e-3

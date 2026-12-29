@@ -13,7 +13,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 | `test_turning_surface.py` | a wing in one piece that turns: rolling in flight and turning about its normal against the lifting line, how the lift is spread along the span, spinning in still air against numbers worked out by hand; elements without induced velocities against the wing in one piece, and with twist and a narrowing chord against the lifting line | 1 to 2 %; 1e-9 in still air |
 | `test_pitching_surface.py` | a wing that turns about its span: in flight against thin aerofoil theory (the flow at three quarters of the chord, the force of the rate), on the lifting line, spinning in still air and broadside against the drag of each place worked out by hand | 1 %; 0.5 % in still air |
 | `test_implicit.py` | a glider thrown into water: steps of 2 ms against steps of 0.2 ms; forces held for ten steps; with the water it takes along; all in water; in air against the forces of the moment; a plate sinking at the speed its weight is met at; a surface fixed to the world | 3 % of the speed, 2 cm; 0.4 % in air; 1e-3 |
-| `test_form_drag.py` | the water's pressure on the faces of a floating shape: the areas a box, a sphere, a cylinder and a mesh show; sinking, coasting, going aslant and spinning against numbers worked out by hand; a cube edge on against the measured drag; the lift of a tilted bottom; half out of the water; a body an eighth of the water's weight thrown in at 11 m/s; the water a sphere, a long cylinder and a thin plate take along; a body pushed with it; what hits the water left with m / (m + m_a) of its speed (von Karman), and not pushed out again | 1e-9 m/s (1e-6 where it turns) |
+| `test_form_drag.py` | the water's pressure on the faces of a floating shape: the areas a box, a sphere, a cylinder and a mesh show; sinking, coasting, going aslant and spinning against numbers worked out by hand; a cube edge on against the measured drag; the lift of a tilted bottom; half out of the water; a body an eighth of the water's weight thrown in at 11 m/s; the water a sphere, a long cylinder and a thin plate take along; a body pushed with it; what hits the water left with m / (m + m_a) of its speed (von Karman), and not pushed out again; the skin a shape has and the friction on it (a hull along and across, half under, a cylinder, a sphere, laminar, turning); a slab drifting in the wind at the speed the air and the water balance at | 1e-9 m/s (1e-6 where it turns) |
 | `test_mujoco.py` | numbers worked out by hand: sinking, rising, pushed, drifting; a wing's lift and drag; surfaces on sites and bodies, floating geoms (box, sphere, cylinder, mesh) | 2e-3 m/s, 2e-3 N |
 | `test_aero.py`, `test_hydro.py` | numbers worked out by hand; 4096 environments at once | |
 | `test_mjlab.py` | `MjlabFluids` on a stand-in for mjlab's `Simulation` against the CPU side: 3 environments, one reset on the way | 4e-7 of the force in double precision |
@@ -39,7 +39,9 @@ These things here are not as in that C++, on purpose, because it was wrong there
   was pushed along the water's normal by a rule of thumb, c1 v + c2 v2 on a voxel's face, up
   even when it went level, and its slam was that rule's too, by a greatest acceleration.
   Here a body takes water along by its shape, and the slam is what it gives that water as it
-  goes under.) There is no C++ of this: it is tested against numbers worked out
+  goes under. Its friction was on a voxel's face (2 m2 for a cube of 1 m, which has 4 m2 along
+  its motion), and the air on what is above the water had a drag coefficient of 0.1 on that
+  face; here both go by the shape's faces.) There is no C++ of this: it is tested against numbers worked out
   by hand. The trajectory of a boat in that simulator and the golden file's figures of the
   resistance, which this changes, are no longer compared; the golden file's buoyancy is.
 
