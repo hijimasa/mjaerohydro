@@ -148,6 +148,12 @@ class AeroSurfaces:
         self.wagner = xp.bools([s.enable_unsteady_effects and s.enable_wagner_lag for s in self.specs])
         self.added_mass = xp.bools([s.enable_unsteady_effects and s.enable_added_mass for s in self.specs])
         # [kg] of what each surface is on, (S,): see the added mass in _blade_elements(). None: heavy.
+        # True: the fluid the surfaces take along is left to who asks, as mass to be added to
+        # the body's (added_mass_parts: each element's mass (B, S, E), where it acts from the
+        # centre the torques are about (B, S, E, 3), and the normal it acts along (B, S, 3)),
+        # and no force of it is given here.
+        self.added_mass_as_inertia = False
+        self.added_mass_parts = None
         self.body_mass = None if body_mass is None else xp.array(np.asarray(body_mass, dtype=float))
 
         # AeroSurface.InitializeBladeElements, padded: (S, E).
@@ -526,6 +532,10 @@ class AeroSurfaces:
             on = valid & self.added_mass[..., None]
             mass = self.density[..., None] * math.pi * self.e_chord * self.e_chord / 4.0 * self.e_span * self.added_mass_coefficient[..., None]
             pitching_rate = xp.sum(angular * left, -1)[..., None]  # about the span, to the left
+            self.added_mass_parts = (xp.where(on, mass, 0.0) + xp.zeros((self.num_envs, 1, 1)),
+                                     arm - f3(forward) * (0.25 * self.e_chord)[..., None], up)
+            if self.added_mass_as_inertia:
+                return total_force, total_torque
             normal = velocity[..., 1] - 0.25 * self.e_chord * pitching_rate
             fresh = xp.where(on & st["am_has"], mass * (normal - st["am_normal"]) / dt, 0.0)
             # The change is the last step's, and so is the force: on a body lighter than the

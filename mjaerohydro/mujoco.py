@@ -160,6 +160,8 @@ def layout_from_model(model, surfaces, floats, prefix=""):
     layout.surface_body, layout.surface_anchor = np.array(s_body, dtype=np.int64), np.array(s_anchor, dtype=np.int64)
     layout.surface_pos, layout.surface_rot = np.array(s_pos).reshape(-1, 3), np.array(s_rot).reshape(-1, 3, 3)
     layout.surface_group, layout.surface_group_mass = padded(s_groups)
+    layout.surface_group_inertia = np.array(model.body_inertia)[layout.surface_group] * (layout.surface_group_mass > 0.0)[..., None]
+    layout.surface_fixed = np.array([model.body_jntnum[a] == 0 for a in s_anchor], dtype=bool)  # welded to the world
     layout.float_body = np.array(f_body, dtype=np.int64)
     layout.float_group, layout.float_group_mass = padded(f_groups)
     layout.float_group_inertia = np.array(model.body_inertia)[layout.float_group] * (layout.float_group_mass > 0.0)[..., None]
@@ -186,11 +188,15 @@ class MujocoFluids:
     fin. floats: Float(geom=.. | body=.., density=.., hydrodynamic=..) for each shape that
     floats or sinks. settings: Settings. water: Water, or None for none. wind, current: the
     air's and the water's own velocity [m/s]. notes: what was left out, and why.
+
+    fresh: where the bodies are and how they move is worked out from qpos and qvel before
+    the forces are (mj_step leaves in the data what it found before it moved the bodies: a
+    step old). False: the data is taken as it is.
     """
 
     def __init__(self, model, surfaces=(), floats=(), prefix="", settings=None, water=None, wind=(0.0, 0.0, 0.0),
-                 current=(0.0, 0.0, 0.0)):
-        self.model = model
+                 current=(0.0, 0.0, 0.0), fresh=True):
+        self.model, self.fresh = model, fresh
         self.fluids, self.notes = build(model, surfaces, floats, prefix, settings=settings, water=water, wind=wind, current=current)
         self._last = np.zeros((model.nbody, 6))
 
@@ -201,6 +207,12 @@ class MujocoFluids:
     def wrench(self, data):
         """(nbody, 6): what apply() would add."""
         n = self.model.nbody
+        if self.fresh:
+            import mujoco
+
+            mujoco.mj_kinematics(self.model, data)
+            mujoco.mj_comPos(self.model, data)
+            mujoco.mj_comVel(self.model, data)
         state = {"xpos": data.xpos[None], "xipos": data.xipos[None], "subtree_com": data.subtree_com[None],
                  "xmat": data.xmat.reshape(1, n, 3, 3), "ximat": data.ximat.reshape(1, n, 3, 3), "cvel": data.cvel[None]}
         return self.fluids.wrench(state, data.time)[0]

@@ -55,6 +55,10 @@ class MjlabFluids:
     xipos, subtree_com, cvel, time and xfrc_applied as tensors, the environments first).
     surfaces, floats: as MujocoFluids's. prefix: what goes before the names given
     ("robot/" for the entity "robot"). step_dt: the time from one apply() to the next.
+
+    The data is taken as the simulation has it. Where the bodies are and how they move
+    should be of the moment (after the simulation's forward()), not what a step left: a
+    step old, the forces of a wing in water are no longer sure to hold.
     """
 
     def __init__(self, sim, surfaces=(), floats=(), prefix="", step_dt=None, settings=None, water=None, wind=(0.0, 0.0, 0.0),

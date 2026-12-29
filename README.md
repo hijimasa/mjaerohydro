@@ -135,6 +135,7 @@ to be in the water; `Extent(bounded=False)` is water without sides or bottom.
 | | Default | |
 |---|---|---|
 | `aerodynamics_dt`, `hydrodynamics_dt` | 0.02 | [s] how often the aerodynamics and the water's resistance are worked out; held between. The buoyancy is worked out every step |
+| `aerodynamics_implicit` | `True` | the forces of the surfaces are their mean over the time they are held for, with the body giving way to them (below). `False`: those of the moment, an eighth of the work and as good in air, wrong in water |
 | `water_density` | 1.0 | of the buoyancy, against fresh water's |
 
 ## Many environments
@@ -175,16 +176,28 @@ boat and 3e-5 for a glider. Not tested: the names used of mjlab itself and that 
 
 By mjlab's making, the forces are worked out once in an environment's step and held over its physics
 steps, the buoyancy too (a light body may bob more), and they are written to `xfrc_applied` in the
-place of what other terms wrote for the same bodies.
+place of what other terms wrote for the same bodies. The data is taken as the simulation has it:
+it should be of the moment (after a `forward()`), not what a step left behind.
 
 ## Good to know
 
-- One environment costs about as much as a thousand: with numpy, 0.2 to 0.6 ms a step for one robot,
-  0.37 s for 4096 environments of four surfaces (0.12 s with torch in single precision, on a laptop CPU).
+- One environment costs about as much as a thousand. Working out the forces of four surfaces (one
+  of them in six elements) takes 9 ms for one robot with numpy, 1.3 s for 4096 environments (0.5 s
+  with torch in single precision, on a laptop CPU); that is done every `aerodynamics_dt`, every tenth
+  step to begin with. With `aerodynamics_implicit=False` it is 1.4 ms, 0.15 s and 0.07 s.
 - The water's resistance takes a root of the cosine between a voxel's motion and the water's normal:
   where a voxel turns from rising to sinking it is sensitive to the last digits. That is the model.
-- A surface on `AUTO` that hits the water fast meets 800 times the density from one step to the next;
-  expect the simulation to need small steps there.
+- Water is 800 times as dense as air: a wing's forces there would stop a light body within a
+  millisecond, and held as they are at the start of a step they throw it back out at many times its
+  speed. So the forces held are not those of the moment but their mean over the time they are held
+  for, with the body giving way to them: how they change with the body's motion is found (by working
+  them out six more times, the motion a little different), and the motion of the body under them and
+  all else that acts on it worked out over that time. A body in balance gets just the forces of the
+  moment. A glider thrown into water at 15 m/s at steps of 2 ms slows as steps of 0.01 ms say it
+  does, within 3 % (`aerodynamics_dt=0.002`); with the forces every 20 ms it stays stable, but the
+  moment of going in is then too coarse to be right (2 m/s for 6 m/s 0.2 s later).
+- `MujocoFluids` works out where the bodies are and how they move from `qpos` and `qvel` before the
+  forces (what `mj_step` leaves in the data is a step old). `fresh=False` takes the data as it is.
 - A capsule or an ellipsoid cannot be a `Float` (it is left out, with a note).
 - A wing in one piece and a wing in elements are two models. In one piece it is Khan and Nahon's
   thin plate: the lift slope of the finite wing from a formula of the aspect ratio, and the force
@@ -197,12 +210,13 @@ place of what other terms wrote for the same bodies.
   angle in the downwash, so a wing in elements stalls a few degrees later than one in one piece.
 - The added mass (`enable_unsteady_effects`, wings in elements) is a thin plate's: the fluid of a
   cylinder about the chord, held against a change of the flow along the plate's normal, at the
-  middle of the chord. In water that is far more than a fin weighs (16 kg for 0.2 m x 0.5 m); the
-  force is then taken as that of body and water moving as one, with the mass of the body the
-  surface is on. A surface far from that body's centre of mass turns it more easily than this
-  allows for.
+  middle of the chord. In water that is far more than a fin weighs (16 kg for 0.2 m x 0.5 m), so
+  it is not a force from the last step's change of speed but mass and inertia of the body the
+  surface is on, where the surface is, in the working out of the forces above; what is applied is
+  the force with which that water holds back. (With `aerodynamics_implicit=False` it is a force
+  eased by the body's mass, which a surface far from the centre of mass can set spinning.)
 - Nothing holds the forces back: no limit of speed, no smoothing. A body thrown tumbling at
-  25 m/s in a wind stays stable at a physics step of 2 ms; only the water remains stiff (above).
+  25 m/s in a wind stays stable at a physics step of 2 ms, and so do twelve thrown into water.
 - `MOMENTUM` (rotors) has not been checked against anything but the C++ it was ported from.
 
 ## Examples

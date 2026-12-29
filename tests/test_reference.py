@@ -25,7 +25,7 @@ def test_the_robot_moves_as_in_the_reference_simulator(name):
     model = mujoco.MjModel.from_xml_path(os.path.join(HERE, name + ".xml"))
     data = mujoco.MjData(model)
     fluids = MujocoFluids(model, prefix=name + "/", floats=ROBOTS[name]["floats"], water=WaterSurface(NODE["water_level"]), wind=NODE["wind"],
-                          current=NODE["current"])
+                          current=NODE["current"], fresh=False)  # (as the reference simulator has it)
     assert not fluids.notes
     mujoco.mj_forward(model, data)
     body = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name + "/base_link")

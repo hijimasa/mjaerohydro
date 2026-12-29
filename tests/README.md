@@ -10,6 +10,7 @@ python3 -m pytest -q        # the parts that need torch or mujoco are skipped wi
 | `test_lifting_line.py` | lifting line theory: an elliptic wing's lift, downwash and induced drag; a rectangular wing against Glauert's figures; no roll in level flight, roll damping, the wake's delay; through the stall to a flat plate broadside; no limit of speed | 1 to 2 % |
 | `test_hydro_golden.py` | the same for the water: 13 set-ups x 2 moves x 60 steps (box, sphere, cylinder, mesh; waves; into and out of the water's box; each part of the resistance), 400 points of the surface, 100 of the noise | within 1e-9 |
 | `test_added_mass.py` | a thin plate's added mass: its size, along the normal only, at the middle of the chord, a gust, pitching; a body lighter than the water it takes along | 1e-9; 10 % in MuJoCo |
+| `test_implicit.py` | a glider thrown into water: steps of 2 ms against steps of 0.2 ms; forces held for ten steps; with the water it takes along; all in water; in air against the forces of the moment; a plate sinking at the speed its weight is met at; a surface fixed to the world | 3 % of the speed, 2 cm; 0.4 % in air; 1e-3 |
 | `test_reference.py` | a boat on waves in wind and current (8 s) in the reference simulator | 3e-14 m (1e-6 allowed) |
 | `test_mujoco.py` | numbers worked out by hand: sinking, rising, pushed, drifting; a wing's lift and drag; surfaces on sites and bodies, floating geoms (box, sphere, cylinder, mesh) | 2e-3 m/s, 2e-3 N |
 | `test_aero.py`, `test_hydro.py` | numbers worked out by hand; 4096 environments at once | |
@@ -29,7 +30,7 @@ files here are what that C++ gave:
   wing and what floats), and where that simulator had the boat, without its sail, over time (`trajectories.json`: wind (5, 2, 0) m/s,
   current (0.3, -0.1, 0) m/s, water at z = 50 m with waves).
 
-Two things here are not as in that C++, on purpose, because it was wrong there:
+These things here are not as in that C++, on purpose, because it was wrong there:
 
 - Nothing holds the forces back. (There the forces were worked out twice a step and averaged,
   the turning and the vertical force smoothed over 0.1 s, the coefficients kept from changing
@@ -38,6 +39,13 @@ Two things here are not as in that C++, on purpose, because it was wrong there:
 - The added mass is a thin plate's. (There it held against any change of the flow, with the
   wrong sign, and was added to the world's forces in the surface's axes.) There is no C++ of
   this: the golden file has the unsteady set-ups without it.
+- The forces of a surface are their mean over the time they are held for, with the body giving
+  way to them, and the fluid it takes along is mass of the body. (There they were those of the
+  moment, which in water throws a body out again.) The torque is about the centre of mass of the
+  rigid group the surface is on, where it is applied (there about the whole robot's). The golden
+  file has the surfaces alone, which this does not change.
+- The bodies' places and speeds are worked out before the forces. (There they were what the last
+  step left, a step old; `test_reference.py` asks for that, to compare.)
 - The lift is square to the flow. (There it was along the surface's normal, which makes drag of
   lift: 2 N of 25 N at 5 degrees.) The golden file comes from the C++ with this changed too.
 - A wing in elements with induced velocity is a lifting line. (There the loss towards the tip

@@ -80,6 +80,14 @@ class NumpyBackend:
     def cross(self, a, b):
         return np.cross(a, b)
 
+    def eigh(self, a):
+        """The values (..., n) and vectors (..., n, n), in columns, of symmetric matrices."""
+        return np.linalg.eigh(a)
+
+    def solve(self, a, b):
+        """x of a @ x = b, for stacks of matrices a (..., n, n) and of vectors b (..., n)."""
+        return np.linalg.solve(a, b[..., None])[..., 0]
+
     def errstate(self):
         return np.errstate(all="ignore")  # the branch a where() does not take may divide by zero
 
@@ -166,6 +174,12 @@ class TorchBackend:
     def cross(self, a, b):
         a, b = self.torch.broadcast_tensors(a, b)
         return self.torch.linalg.cross(a, b, dim=-1)
+
+    def eigh(self, a):
+        return tuple(self.torch.linalg.eigh(a))
+
+    def solve(self, a, b):
+        return self.torch.linalg.solve(a, b.unsqueeze(-1)).squeeze(-1)
 
     def errstate(self):
         import contextlib

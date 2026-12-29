@@ -44,7 +44,8 @@ def test_every_environment_gets_the_forces_of_the_cpu_side(name, start):
         data.qvel[:6] = [0.5 * k, 0.0, 0.0, 0.0, 0.2 * k, 0.1 * k]
         mujoco.mj_forward(model, data)
         datas.append(data)
-        alone.append(MujocoFluids(model, prefix=name + "/", **ROBOTS[name], water=WaterSurface(50.0), wind=WIND, current=CURRENT))
+        alone.append(MujocoFluids(model, prefix=name + "/", **ROBOTS[name], water=WaterSurface(50.0), wind=WIND, current=CURRENT,
+                                  fresh=False))  # (the stand-in's data is a step old, and taken as it is)
     sim = FakeSim(model, datas)
     together = MjlabFluids(sim, prefix=name + "/", **ROBOTS[name], water=WaterSurface(50.0), wind=WIND, current=CURRENT, dtype=torch.float64)
     largest = worst = 0.0

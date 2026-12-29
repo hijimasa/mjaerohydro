@@ -30,6 +30,8 @@ class Layout:
     surface_anchor: np.ndarray = None  # (S,) the body that moves, which carries the surface's rigid group
     surface_group: np.ndarray = None  # (S, G) the group's bodies, padded with the anchor
     surface_group_mass: np.ndarray = None  # (S, G) their masses, 0 for the padding
+    surface_group_inertia: np.ndarray = None  # (S, G, 3) about the bodies' principal axes
+    surface_fixed: np.ndarray = None  # (S,) whether the group is welded to the world
     # The floating links, L of them:
     float_body: np.ndarray = None  # (L,)
     float_group: np.ndarray = None  # (L, G) the link and the bodies fixed to it, padded
@@ -42,6 +44,10 @@ class Settings:
     """How the forces are worked out."""
 
     aerodynamics_dt: float = 0.02  # [s] how often the forces are worked out; held between
+    # The forces a surface has in the mean over the time they are held for, the body giving
+    # way to them (see RobotFluids._implicit). False: those of the moment, which is 7 times
+    # less work and as good in air, but goes wrong in water.
+    aerodynamics_implicit: bool = True
     hydrodynamics_dt: float = 0.02
     water_density: float = 1.0  # against fresh water's
 
@@ -66,6 +72,15 @@ class RobotFluids:
             self.surface_group_mass = xp.array(layout.surface_group_mass)
             self.surface_pos, self.surface_rot = xp.array(layout.surface_pos), xp.array(layout.surface_rot)
             self.surface_span = xp.array([spec.span for spec in surfaces])
+            anchors = np.asarray(layout.surface_anchor)
+            self.surface_same = xp.array((anchors[:, None] == anchors[None, :]).astype(float))  # (S, S) on the same group
+            self.surface_leads = xp.bools([int(np.argmax(anchors == a)) == k for k, a in enumerate(anchors)])
+            self.implicit = self.settings.aerodynamics_implicit and layout.surface_group_inertia is not None
+            self.aero.added_mass_as_inertia = self.implicit
+            if self.implicit:
+                self.surface_group_inertia = xp.array(layout.surface_group_inertia)
+                fixed = np.zeros(len(anchors), dtype=bool) if layout.surface_fixed is None else np.asarray(layout.surface_fixed)
+                self.surface_free = xp.bools(list(~fixed & (np.asarray(layout.surface_group_mass).sum(-1) > 0.0)))
         if self.floats:
             self.float_body = xp.index(layout.float_body)
             self.float_group = xp.index(layout.float_group.reshape(-1))
@@ -82,7 +97,9 @@ class RobotFluids:
             self.steps = 0
         if self.aero:
             self.aero.reset(env_ids)
-            fresh = {"force": xp.zeros((B, self.aero.S, 3)), "torque": xp.zeros((B, self.aero.S, 3)), "arm": xp.zeros((B, self.aero.S, 3))}
+            fresh = {"force": xp.zeros((B, self.aero.S, 3)), "torque": xp.zeros((B, self.aero.S, 3)), "arm": xp.zeros((B, self.aero.S, 3)),
+                     "twist": xp.zeros((B, self.aero.S, 6)), "whole": xp.zeros((B, self.aero.S, 6)),
+                     "known": xp.full_bool((B, self.aero.S), False)}
             self._held = fresh if env_ids is None or not hasattr(self, "_held") else self._put(self._held, fresh, env_ids)
         if self.floats:
             self.floats.reset(env_ids)
@@ -154,23 +171,147 @@ class RobotFluids:
                 self.aero.set_submersion(0.0)
             position = body_pos + xp.sum(body_rot * self.surface_pos[:, None, :], -1)
             R = body_rot @ self.surface_rot
-            relative = position - state["subtree_com"][:, self.body_root[self.surface_body]]
-            group_com, _ = self._group_com(state, self.surface_group, self.surface_group_mass, anchor_com)
+            # The forces go to the rigid group the surface is on, at its centre of mass.
+            group_com, where = self._group_com(state, self.surface_group, self.surface_group_mass, anchor_com)
+            relative = position - group_com
             arm = group_com - anchor_com
             # The rigid group moves as its centre of mass does; with the turning, the surface
             # as its own place on it does.
-            turning, moving = self._velocity(state, self.surface_anchor, group_com)
-            moving = moving + xp.cross(turning, position - group_com)
-            force, torque = self.aero.step(moving, R[..., 0], R[..., 1], R[..., 2], relative, every * lay.timestep, turning,
-                                           self.wind, self.current)
+            turning, centre = self._velocity(state, self.surface_anchor, group_com)
+            moving = centre + xp.cross(turning, position - group_com)
+            held_for = every * lay.timestep
+
+            def forces(moving, turning):
+                return self.aero.step(moving, R[..., 0], R[..., 1], R[..., 2], relative, held_for, turning, self.wind, self.current)
+
+            before = dict(self.aero.state)
+            force, torque = forces(moving, turning)
+            twist = xp.stack([centre[..., k] for k in range(3)] + [turning[..., k] for k in range(3)], -1)
+            whole, known = self._held["whole"], self._held["known"]
+            if self.implicit:
+                force, torque, whole = self._implicit(state, forces, before, force, torque, moving, turning, twist, relative, group_com,
+                                                      where, held_for)
+                known = known | True
             sound = (xp.isfinite(xp.sum(force, -1)) & xp.isfinite(xp.sum(torque, -1)))[..., None]
             self._held = {"force": xp.where(sound, force, 0.0), "torque": xp.where(sound, torque, 0.0),
-                          "arm": xp.sum(anchor_rot * arm[..., None], -2)}  # in the anchor's frame
+                          "arm": xp.sum(anchor_rot * arm[..., None], -2),  # in the anchor's frame
+                          "twist": twist, "whole": whole, "known": known}
         # Held from one working out to the next, at the group's centre of mass.
         force = self._held["force"]
         arm = xp.sum(anchor_rot * self._held["arm"][..., None, :], -1)
         xp.add_at(out, self.surface_anchor, xp.stack([force[..., 0], force[..., 1], force[..., 2]] + [
             (self._held["torque"] + xp.cross(arm, force))[..., k] for k in range(3)], -1))
+
+    def _implicit(self, state, forces, before, force, torque, moving, turning, twist, relative, group_com, where, held_for):
+        """The forces of the surfaces as they are in the mean over the time they are held
+        for, with the body giving way to them: (B, S, 3) force and torque, those of a rigid
+        group together on its first surface, and that wrench (B, S, 6) for the next time.
+
+        A wing's forces go with the flow it meets, and that flow with how the body moves. In
+        air a body hardly changes its motion in a step. In water it does - a wing of 0.5 m2
+        at 20 m/s is slowed by its own forces within a millisecond - and forces held as they
+        were at the start of a step throw the body back and forth, further each time. So how
+        the forces change with the body's motion is found (by working them out again with
+        the motion a little different, along and about each axis), and the wrench W on each
+        rigid group worked out with the change of motion it brings about itself, v' the
+        change of the group's motion since the forces were worked out:
+
+            M v'' = W0 + K v' + F     K: how W changes with the group's motion, M: its inertia
+
+        and what is held is the mean of W0 + K v' over the time.
+
+        M has the fluid in it that the surfaces take along when they speed up (the added
+        mass), and the wrench the force with which that fluid holds back, -Ma v''.
+
+        F is all else that acts on the group - its weight, the joints, the ground. It is
+        taken as it was over the time before, from how the group's motion changed then under
+        the wrench held then: F = Mbody dv / dt - W(before). So a body in balance (a glider on its
+        path, a hydrofoil carrying a boat) gets just the forces of the moment, W = W0. The
+        first time, with nothing before, F is taken to be the group's weight.
+        """
+        xp, B = self.xp, self.num_envs
+        S, G = tuple(self.surface_group_mass.shape)
+        after, carried = self.aero.state, self.aero.added_mass_parts
+        six = lambda f, t: xp.stack([f[..., 0], f[..., 1], f[..., 2], t[..., 0], t[..., 1], t[..., 2]], -1)
+        base = six(force, torque)
+        columns = {"moving": [], "turning": []}
+        for what, value in (("moving", moving), ("turning", turning)):
+            step = 1e-3 * (1.0 + xp.sqrt(xp.sum(value * value, -1)))[..., None]  # (B, S, 1)
+            for k in range(3):
+                axis = xp.array([float(k == 0), float(k == 1), float(k == 2)])
+                self.aero.state = dict(before)  # (from where the surfaces were: this is no step of theirs)
+                f, t = forces(moving + step * axis, turning) if what == "moving" else forces(moving, turning + step * axis)
+                columns[what].append((six(f, t) - base) / step)
+        self.aero.state = after
+        by_moving, by_turning = xp.stack(columns["moving"], -1), xp.stack(columns["turning"], -1)  # (B, S, 6, 3)
+        # The surface moves with the group's centre of mass and, by its turning, about it.
+        lever = [xp.cross(xp.array([float(k == 0), float(k == 1), float(k == 2)]), relative) for k in range(3)]
+        by_turning = by_turning + by_moving @ xp.stack(lever, -1)
+        change = xp.stack([by_moving[..., k] for k in range(3)] + [by_turning[..., k] for k in range(3)], -1)  # (B, S, 6, 6)
+        sound = xp.isfinite(xp.sum(xp.sum(change, -1), -1)) & xp.isfinite(xp.sum(base, -1))
+        change = xp.where(sound[..., None, None], change, 0.0)
+        base = xp.where(sound[..., None], base, 0.0)
+        # The fluid the surfaces take along: each element's, square to the surface where it
+        # acts, as inertia of the group (the group's motion to the element's along its normal
+        # is j, and the inertia the sum of m j j').
+        along = xp.zeros((B, S, 6, 6))
+        if carried is not None:
+            m, point, normal = carried
+            normal = normal[:, :, None, :] + xp.zeros((B, S, 1, 3))
+            turn = xp.cross(point, normal)
+            j = xp.stack([normal[..., 0], normal[..., 1], normal[..., 2], turn[..., 0], turn[..., 1], turn[..., 2]], -1)  # (B, S, E, 6)
+            along = xp.sum(m[..., None, None] * (j[..., :, None] * j[..., None, :]), 2)
+        # The surfaces of a group together.
+        change = (self.surface_same @ change.reshape((B, S, 36))).reshape((B, S, 6, 6))
+        along = (self.surface_same @ along.reshape((B, S, 36))).reshape((B, S, 6, 6))
+        base = self.surface_same @ base
+        # The group's own inertia about its centre of mass, in the world.
+        mass = self.surface_group_mass
+        rot = state["ximat"][:, self.surface_group].reshape((B, S, G, 3, 3))
+        turned = xp.stack([rot[..., 0, :], rot[..., 1, :], rot[..., 2, :]], -1)
+        d = where - group_com[:, :, None, :]
+        eye, one = xp.array(np.eye(3)), xp.array(np.eye(6))
+        own = xp.zeros((B, S, 6, 6))
+        own[..., :3, :3] = eye * xp.sum(mass, -1)[..., None, None]
+        own[..., 3:, 3:] = xp.sum((rot * self.surface_group_inertia[..., None, :]) @ turned
+                                  + mass[..., None, None] * (xp.sum(d * d, -1)[..., None, None] * eye - d[..., :, None] * d[..., None, :]), 2)
+        # (Before the first mj_forward the bodies have no attitude yet, and so no inertia.)
+        free = self.surface_free & (xp.sum(xp.sum(rot[:, :, 0] * rot[:, :, 0], -1), -1) > 0.5)
+        # In the measure of the inertia M of the body and the fluid it takes along
+        # (y = M^-1/2 W) how the forces change is one matrix A = dt M^-1/2 K M^-1/2 without
+        # units, and its even part says what the forces do to the motion's energy: where they
+        # take it (the values below 0) they are the ones that cannot be held, and where they
+        # give it (a wing past its stall, whose lift falls as it meets the flow more steeply)
+        # they are kept as those of the moment - the motion they would bring about within the
+        # time is not to be had from how they change now.
+        flip = lambda a: xp.stack([a[..., k, :] for k in range(6)], -1)
+        values, vectors = xp.eigh(xp.where(free[..., None, None], own + along, one))
+        values = xp.maximum(values, 1e-12)
+        root = (vectors * (values ** -0.5)[..., None, :]) @ flip(vectors)  # M^-1/2
+        back = (vectors * (values ** 0.5)[..., None, :]) @ flip(vectors)  # M^1/2
+        A = held_for * (root @ change @ root)
+        even, odd = 0.5 * (A + flip(A)), 0.5 * (A - flip(A))
+        values, vectors = xp.eigh(even)
+        A = (vectors * xp.minimum(values, 0.0)[..., None, :]) @ flip(vectors) + odd
+        # All else that acts on the group, from how its motion changed under the last wrench.
+        gained = (twist - self._held["twist"])[..., None]
+        others = (own @ gained) / held_for - self._held["whole"][..., None]
+        weight = xp.zeros((B, S, 6, 1))
+        weight[..., 2, 0] = -self.layout.gravity * xp.sum(mass, -1)
+        others = xp.where(self._held["known"][..., None, None], others, weight)
+        # With the forces changing as A says, the group's motion goes d' = g + A d / dt from
+        # d = 0, g being all the forces of the moment; what is held is their mean over the
+        # time, (e^A - 1) A^-1 g, less the others. For that function of A: 1 + A / 2 + A^2 / 6
+        # where A is small, -1 / A where it is large (the body comes to rest in the fluid
+        # within the time, and no further), which is (1 - 2 A / 3 + A^2 / 6)^-1 (1 - A / 6).
+        pushed = root @ others
+        y = xp.solve(one - A * (2.0 / 3.0) + (A @ A) / 6.0, ((one - A / 6.0) @ (root @ base[..., None] + pushed))[..., 0])[..., None]
+        # The fluid taken along holds back as the group speeds up, with the mean of that.
+        wrench = (back @ (y - pushed) - along @ (root @ y))[..., 0]
+        wrench = xp.where(free[..., None], wrench, base)
+        wrench = xp.where(xp.isfinite(xp.sum(wrench, -1))[..., None], wrench, base)
+        first = xp.where(self.surface_leads[..., None], wrench, 0.0)
+        return first[..., 0:3], first[..., 3:6], wrench
 
     def _buoyancy(self, state, time, out):
         xp, B, lay, s, floats = self.xp, self.num_envs, self.layout, self.settings, self.floats
