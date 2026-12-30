@@ -12,6 +12,7 @@ import numpy as np
 from .aero import AeroSurfaces
 from .backend import NumpyBackend
 from .buoyancy import FloatingBodies
+from .propeller import Propellers
 from .water import WaterSurface
 
 
@@ -37,6 +38,10 @@ class Layout:
     float_group: np.ndarray = None  # (L, G) the link and the bodies fixed to it, padded
     float_group_mass: np.ndarray = None  # (L, G)
     float_group_inertia: np.ndarray = None  # (L, G, 3) about the bodies' principal axes
+    # The propellers, P of them:
+    propeller_body: np.ndarray = None  # (P,) the body the propeller is on
+    propeller_pos: np.ndarray = None  # (P, 3) its hub in that body
+    propeller_axis: np.ndarray = None  # (P, 3) the way it pushes, in that body
 
 
 @dataclass
@@ -54,6 +59,9 @@ class Settings:
     wave_resistance: bool = True  # of the waves a body makes as it goes along: little below a Froude number of 0.15; the most work of all
     wave_making: bool = True  # the waves a body makes heaving, rolling and pitching: without, it bobs and rocks longer
     float_air_drag: bool = True  # the air's pressure on what of a float is above the water: without, the wind does not move it
+    # The water's own motion in trains of waves (Wave, sea()): its particles' going round, and the waves' pressure fading with the
+    # depth. Without, such waves are a surface that goes up and down, and the water under it stands still.
+    wave_motion: bool = True
 
 
 class RobotFluids:
@@ -61,7 +69,7 @@ class RobotFluids:
     (B, 3). water: a WaterSurface, or None for none. All three may be set at any time."""
 
     def __init__(self, layout: Layout, surfaces=(), controller_density=1.225, floats=(), num_envs=1, backend=None,
-                 settings: Settings | None = None, water: WaterSurface | None = None, wind=(0.0, 0.0, 0.0), current=(0.0, 0.0, 0.0)):
+                 settings: Settings | None = None, water: WaterSurface | None = None, wind=(0.0, 0.0, 0.0), current=(0.0, 0.0, 0.0), propellers=()):
         self.xp = xp = backend or NumpyBackend()
         self.layout, self.settings = layout, settings or Settings()
         self.num_envs = num_envs
@@ -69,7 +77,11 @@ class RobotFluids:
         s = self.settings
         self.aero = AeroSurfaces(surfaces, controller_density, num_envs, xp, body_mass=layout.surface_group_mass.sum(-1)) if len(surfaces) else None
         self.floats = FloatingBodies(floats, num_envs, xp) if len(floats) else None
+        self.propellers = Propellers(propellers, num_envs, xp, water_density=1000.0 * s.water_density) if len(propellers) else None
         self.body_root = xp.index(layout.body_root)
+        if self.propellers:
+            self.propeller_body = xp.index(layout.propeller_body)
+            self.propeller_pos, self.propeller_axis = xp.array(layout.propeller_pos), xp.array(layout.propeller_axis)
         if self.aero:
             self.surface_body, self.surface_anchor = xp.index(layout.surface_body), xp.index(layout.surface_anchor)
             self.surface_group = xp.index(layout.surface_group.reshape(-1))
@@ -116,6 +128,11 @@ class RobotFluids:
             old[key][env_ids] = fresh[key][env_ids]
         return old
 
+    def set_propeller_speed(self, speed):
+        """How fast the propellers turn [rad/s], (B, P) or what goes with it: above zero
+        pushing along their axes, below zero turned the other way. Stays until set again."""
+        self.propellers.set_speed(speed)
+
     def set_flap_angle(self, radians):
         """The flaps of the surfaces [rad], (B, S) or what goes with it."""
         self.aero.set_flap_angle(radians)
@@ -157,8 +174,31 @@ class RobotFluids:
                 self._aerodynamics(state, time, out)
             if self.floats:
                 self._buoyancy(state, time, out)
+            if self.propellers:
+                self._propellers(state, time, out)
         self.steps += 1
         return out
+
+    def _current_at(self, points, time):
+        """The water's own velocity at points (B, K, 3): the current, and in trains of
+        waves the water's going round with them."""
+        if self.water is None or not self.water.moves or not self.settings.wave_motion:
+            return self.current
+        xp = self.xp
+        return xp.array(self.current).reshape((-1, 1, 3)) + self.water.motion(points, time)[0]
+
+    def _propellers(self, state, time, out):
+        xp, body = self.xp, self.propeller_body
+        rot = state["xmat"][:, body]
+        hub = state["xpos"][:, body] + xp.sum(rot * self.propeller_pos[:, None, :], -1)
+        axis = xp.sum(rot * self.propeller_axis[:, None, :], -1)
+        _, moving = self._velocity(state, body, hub)
+        # (Without water, one on "auto" is in the air; one said to be in water is in water.)
+        level = self.water.at(hub, time)[0] if self.water is not None else hub[..., 2] - 1e9
+        under = self.propellers.share_under(hub, axis, level)
+        force, moment = self.propellers.forces(axis, moving, self.wind, self._current_at(hub, time), under)
+        moment = moment + xp.cross(hub - state["xipos"][:, body], force)
+        xp.add_at(out, body, xp.stack([force[..., k] for k in range(3)] + [moment[..., k] for k in range(3)], -1))
 
     def _aerodynamics(self, state, time, out):
         xp, B, lay, s = self.xp, self.num_envs, self.layout, self.settings
@@ -185,8 +225,10 @@ class RobotFluids:
             moving = centre + xp.cross(turning, position - group_com)
             held_for = every * lay.timestep
 
+            current = self._current_at(position, time)
+
             def forces(moving, turning):
-                return self.aero.step(moving, R[..., 0], R[..., 1], R[..., 2], relative, held_for, turning, self.wind, self.current)
+                return self.aero.step(moving, R[..., 0], R[..., 1], R[..., 2], relative, held_for, turning, self.wind, current)
 
             before = dict(self.aero.state)
             force, torque = forces(moving, turning)
@@ -325,13 +367,14 @@ class RobotFluids:
             return
         L, G = tuple(self.float_group_mass.shape)
         position, R, own = state["xpos"][:, self.float_body], state["xmat"][:, self.float_body], state["xipos"][:, self.float_body]
-        wet = floats.wetting(position, R, self.water, time[..., None])  # where the shapes are and how far under, once for all below
+        wet = floats.wetting(position, R, self.water, time[..., None], s.wave_motion)  # where the shapes are and how far under, once for all below
         inside = floats.in_water(position, R, self.water, time, wet)
         com, where = self._group_com(state, self.float_group, self.float_group_mass, own)
         mass = self.float_mass
         current = xp.zeros((B, 1, 3)) + xp.array(self.current).reshape((-1, 1, 3))
         # The water's pressure on the shape's skin, as far as it is under water.
-        force, torque, submerged = floats.buoyancy(mass, position, R, self.water, time[..., None], 1000.0 * s.water_density, lay.gravity, own)
+        force, torque, submerged = floats.buoyancy(mass, position, R, self.water, time[..., None], 1000.0 * s.water_density, lay.gravity, own,
+                                                   s.wave_motion)
         arm = com - own
         turning, moving = self._velocity(state, self.float_body, com)
         # (What else acts on the body, as far as it is known here: its weight and the buoyancy.)

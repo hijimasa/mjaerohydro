@@ -324,8 +324,8 @@ class AeroSurfaces:
         air, between the two for a surface on "auto" that is partly under. (B, S, 3)."""
         xp = self.xp
         zero = xp.zeros((self.num_envs, self.S, 3))
-        wind = zero + xp.array(wind).reshape((-1, 1, 3))
-        current = zero + xp.array(current).reshape((-1, 1, 3))
+        spread = lambda u: zero + (u if len(tuple(getattr(u, "shape", ()))) == 3 else xp.array(u).reshape((-1, 1, 3)))  # (B, S, 3) as it is
+        wind, current = spread(wind), spread(current)
         sub = self.submersion[..., None]
         auto = xp.where(sub >= 1.0, current, xp.where(sub <= 0.0, wind, wind + (current - wind) * sub))
         return xp.where(self.is_auto[..., None], auto, xp.where(self.says_water[..., None], current, wind))

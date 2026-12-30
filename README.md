@@ -14,6 +14,12 @@ for many environments at once.
   water or waves; wind and current.
 - **The water's resistance**: the pressure on the faces of what moves through it, the water it takes along (with the slam of what hits the water), the waves a bobbing or rocking body makes and the wave resistance of one that goes along, friction on the wetted skin (ITTC 1957), and the
   air on what is above the water.
+- **Propellers and rotors**: thrust and torque from the blades' shape (blade elements and
+  momentum), in air and in water, going ahead, standing still, coming down or turned backwards; with
+  a flow from the side, the force that holds a rotor back and the moment that tips it.
+- **Waves that move the water**: trains of waves as deep water makes them, or a sea from its
+  significant height and period; under them the water goes round and the pressure fades with the
+  depth, so that bodies ride them as the water does.
 - **Batched**: every array has the environments first. The same code runs on numpy and on torch,
   on a CPU or a GPU.
 
@@ -157,12 +163,58 @@ its motion, not its ends). cf goes by the Reynolds number of the body's speed an
 its motion: the ITTC 1957 line above 1e6, Blasius's laminar value below 1e5, from the one to the
 other between. `hydro=Hydro(air_density=.., water_viscosity=..)` changes those two.
 
+### `Propeller`: a propeller or a rotor
+
+```xml
+<site name="screw" pos="-0.65 0 -0.1" euler="0 90 0"/>   <!-- z: the way it pushes (here along the body's x) -->
+```
+
+```python
+from mjaerohydro import WATER, Propeller
+
+fluids = MujocoFluids(model, propellers=[Propeller(site="screw", diameter=0.12, pitch=0.1, blades=3, chord=0.035,
+                                                   fluid_medium=WATER)], ...)
+fluids.set_propeller_speed(2 * math.pi * 15.0)   # [rad/s], one each or one for all; below zero: turned backwards
+```
+
+| | Default | |
+|---|---|---|
+| `site` | | where it is; it pushes along the site's z (or `axis`, in the site's frame) |
+| `diameter`, `pitch` | 0.25, 0.12 | [m], as propellers are named (10 x 4.7 inches: 0.254, 0.119). A blade stands at atan(pitch / (2 pi r)) to the disc at the radius r |
+| `blades`, `chord` | 2, 0.02 | how many, and how wide a blade is [m] |
+| `stations` | `()` | instead of pitch and chord, the blade as measured: `(r / R, chord [m], angle to the disc [deg])` at some radii |
+| `hub` | 0.15 | the hub's radius against the propeller's |
+| `turns` | 1 | the way it turns to push along its axis: 1 by the right hand about it, -1 the other. The torque on the body is against the turning |
+| `fluid_medium` | `AUTO` | `AIR`, `WATER`, or `AUTO`: the water's forces by the share of the disc that is under water, the air's by the rest |
+| `joint` | `""` | a hinge about the propeller's axis: the propeller turns as the hinge does, and what holds it back is put on the body that turns (so on whatever drives the hinge). Without, `set_propeller_speed()` |
+| `lift_slope`, `zero_lift_aoa`, `stall_angle`, `drag_coefficient` | 2 pi, 0, 12, 0.015 | the blades' sections: [1/rad], [deg] (below zero for an arched section), [deg], and the drag below the stall |
+
+Each blade is cut into pieces along its radius, each a wing section in the flow it meets; what the
+propeller itself draws through the disc follows, ring by ring, from the thrust being what the flow
+through the ring gains (Glauert), with Prandtl's loss at the tips and the swirl from the torque. A
+flow from the side is met by the blade that goes against it more than by the other: the thrust
+rises, a force holds the disc back and a moment tips it. All of this is worked out once for each
+propeller, as a table over the directions of the flow (0.6 s), and looked up at every step.
+
+`mjaerohydro.propeller.coefficients(propeller, J)` gives KT and KQ over the advance ratio, as data
+sheets do, to compare with one or to find the speed for a thrust: T = KT rho n^2 D^4.
+
 ### `Water`, wind and current
 
-`Water(level, Waves(...), Extent(...))`. The waves are a mesh of 100 m squares about the origin whose
-corners rise and fall (`Waves(height=0.2, speed=1.0, noise_strength=0.1)`); `Waves(enabled=False)` is
-level water. By default the water is a box 1000 m wide and 8 m deep that something has to reach into
-to be in the water; `Extent(bounded=False)` is water without sides or bottom.
+`Water(level, waves, Extent(...))`. By default the water is a box 1000 m wide and 8 m deep that
+something has to reach into to be in the water; `Extent(bounded=False)` is water without sides or
+bottom. The waves are one of two kinds:
+
+- **Trains of waves**, as water makes them: `Wave(height=0.4, period=4.0, direction=0.0)`, a list
+  of them, or `sea(significant_height=0.5, peak_period=5.0, direction=0.0, spread=30.0)` - the
+  spectrum of Pierson and Moskowitz cut into 24 trains with phases and directions by chance
+  (`seed`). Each runs at the speed its length gives it on deep water. Of these the water's own
+  motion is known: its particles go round in circles that shrink with the depth, and so does what
+  a wave adds to the pressure. Floats, wings and propellers meet the water as it moves
+  (`Settings.wave_motion`).
+- **A mesh** of 100 m squares about the origin whose corners rise and fall
+  (`Waves(height=0.2, speed=1.0, noise_strength=0.1)`): a shape only, with nothing known of the
+  water under it. `Waves(enabled=False)` is level water.
 
 `wind` and `current` are the air's and the water's own velocity [m/s], the same everywhere.
 `fluids.fluids.wind`, `.current` and `.water` may be set at any time.
@@ -177,6 +229,7 @@ to be in the water; `Extent(bounded=False)` is water without sides or bottom.
 | `wave_resistance` | `True` | the resistance of the waves a float makes as it goes along. `False` saves the most work of all; a float then goes too fast by 3 % at a Froude number (speed / √(g length)) of 0.15 and by 10 to 20 % at 0.3 |
 | `wave_making` | `True` | the waves a float makes as it heaves, rolls and pitches. `False`: it bobs and rocks for longer (a slab dropped on the water still swings by 5 mm after 8 s, instead of lying still) |
 | `float_air_drag` | `True` | the air's pressure on what of a float is above the water. `False`: the wind does not move a float, and the air does not hold it back |
+| `wave_motion` | `True` | under trains of waves (`Wave`, `sea()`), the water's own motion and the fading of the waves' pressure with the depth. `False`: the waves are a surface that goes up and down over water that stands still - a float then slides down the waves' fronts and is carried off (some fifteen times faster than the water itself), and a body far under is rocked as if it were at the surface |
 
 The last three are there to save time where it is short: with all three off the floats' forces
 take 0.50 ms a step instead of 0.80 ms (one box in MuJoCo), and 35 ms instead of 73 ms for 4096
@@ -328,13 +381,34 @@ it should be of the moment (after a `forward()`), not what a step left behind.
   eased by the body's mass, which a surface far from the centre of mass can set spinning.)
 - Nothing holds the forces back: no limit of speed, no smoothing. A body thrown tumbling at
   25 m/s in a wind stays stable at a physics step of 2 ms, and so do twelve thrown into water.
-- `MOMENTUM` (rotors) has not been checked against anything but the C++ it was ported from.
+- `MOMENTUM` (rotors) has not been checked against anything but the C++ it was ported from. For a
+  propeller or a rotor, `Propeller` is the one to use.
+- A propeller standing still draws the air through as the rotor formula of the books says (the
+  thrust within 3 %), is no better than momentum allows (a figure of merit of 0.69 for a 10 x 4.7
+  with flat sections; going ahead, below Froude's efficiency), and pushes nothing when it goes as
+  fast as its pitch. It has not been compared with a measured propeller: a real one has arched
+  sections and a blade that is not of one width, which `zero_lift_aoa` and `stations` are for.
+  Going down through its own wake (the vortex ring) there is no theory: the measured curve of
+  Glauert is used, and the shaking of the thrust there is not in it. Not in it either: the speed of
+  sound at the tips, cavitation, air drawn down to a propeller near the surface, blades that flap,
+  the time the wake takes to follow, and what the wake does to a wing or a hull behind it.
+  Four propellers cost 0.16 ms a step, 9 ms for 4096 environments (numpy).
+- Under trains of waves the pressure is that of the waves' own flow, exactly: where it falls the
+  water is quickened so (to 1e-9). A body as dense as water goes round with the water about it
+  (the circle within 1 %), and a slab afloat rides a wave of 0.4 m as the surface does (within
+  2 %) and is carried on at 0.016 to 0.019 m/s, as the water is (Stokes: 0.016 m/s). The waves are
+  those of deep water (no bottom), small against their length; they are not changed by the bodies
+  in them, and the waves a body makes are not seen by another. The surface itself is taken to
+  first order: the pressure there is off by the square of the steepness (5 mm of water for that
+  wave). A sea of 24 trains adds 0.1 ms a step for a float, and 50 ms for 4096 environments
+  (numpy); `Settings(wave_motion=False)` leaves it out.
 
 ## Examples
 
 ```bash
 python3 examples/glider.py                                   # prints where the glider is
 python3 examples/floating.py
+python3 examples/propellers.py                               # a boat driven across a sea, a quadrotor that hovers and climbs
 MUJOCO_GL=egl python3 examples/glider.py --gif docs/aero.gif # the pictures above (needs Pillow)
 MUJOCO_GL=egl python3 examples/floating.py --gif docs/hydro.gif
 ```

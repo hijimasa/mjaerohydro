@@ -6,6 +6,7 @@ from .backend import NumpyBackend, TorchBackend  # noqa: F401
 from .buoyancy import EXPLICIT, FROM_DENSITY, FROM_GEOMETRY  # noqa: F401
 from .buoyancy import BuoyancySpec as Float  # noqa: F401
 from .buoyancy import HydroParameters as Hydro  # noqa: F401
+from .propeller import Propeller  # noqa: F401
 from .robot import RobotFluids, Settings  # noqa: F401
-from .water import Extent, Waves  # noqa: F401
+from .water import Extent, Wave, Waves, sea  # noqa: F401
 from .water import WaterSurface as Water  # noqa: F401

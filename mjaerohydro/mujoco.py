@@ -123,10 +123,36 @@ def _float_body(model, spec, prefix):
     return (body, spec), None
 
 
-def layout_from_model(model, surfaces, floats, prefix=""):
-    """Where surfaces and floating shapes are in a model: (Layout, the surfaces kept, the
-    floating shapes kept - with their shapes read from the model -, notes on those left out).
-    prefix: what goes before every name given (an entity's "robot/")."""
+def _propeller_frame(model, spec, prefix, reference):
+    """Where a propeller is: (body, hub and axis in that body, the place of its hinge's
+    speed in qvel or -1, and that speed's sign for a propeller that pushes), or a note."""
+    site = _named(model, "SITE", prefix + spec.site) if spec.site else -1
+    if site < 0:
+        return None, f"propeller: no site '{prefix + spec.site}' in the model, left out"
+    body = int(model.site_bodyid[site])
+    if body == 0:
+        return None, f"propeller: site '{prefix + spec.site}' is on the world, left out"
+    axis = _rot(model.site_quat[site]) @ np.array(spec.axis, dtype=float)
+    axis = axis / np.linalg.norm(axis)
+    dof, sign = -1, 1.0
+    if spec.joint:
+        import mujoco
+
+        joint = _named(model, "JOINT", prefix + spec.joint)
+        if joint < 0 or model.jnt_type[joint] != mujoco.mjtJoint.mjJNT_HINGE:
+            return None, f"propeller on '{spec.site}': no hinge '{prefix + spec.joint}' in the model, left out"
+        along = float(reference.xaxis[joint] @ (reference.xmat[body].reshape(3, 3) @ axis))
+        if abs(along) < 0.5:
+            return None, f"propeller on '{spec.site}': the hinge '{spec.joint}' does not turn about the propeller's axis, left out"
+        dof, sign = int(model.jnt_dofadr[joint]), (1.0 if along > 0.0 else -1.0) * (1.0 if spec.turns >= 0 else -1.0)
+    return (body, np.array(model.site_pos[site], dtype=float), axis, dof, sign), None
+
+
+def layout_from_model(model, surfaces, floats, prefix="", propellers=()):
+    """Where surfaces, floating shapes and propellers are in a model: (Layout, the surfaces
+    kept, the floating shapes kept - with their shapes read from the model -, notes on those
+    left out). The propellers kept are layout.propellers. prefix: what goes before every
+    name given (an entity's "robot/")."""
     notes, kept_surfaces, kept_floats = [], [], []
     s_body, s_pos, s_rot, s_anchor, s_groups = [], [], [], [], []
     for spec in surfaces:
@@ -165,20 +191,38 @@ def layout_from_model(model, surfaces, floats, prefix=""):
     layout.float_body = np.array(f_body, dtype=np.int64)
     layout.float_group, layout.float_group_mass = padded(f_groups)
     layout.float_group_inertia = np.array(model.body_inertia)[layout.float_group] * (layout.float_group_mass > 0.0)[..., None]
+    layout.propellers, frames = [], []
+    if len(propellers):
+        import mujoco
+
+        reference = mujoco.MjData(model)  # the model as it is made, to see which way the hinges turn
+        mujoco.mj_kinematics(model, reference)
+        for spec in propellers:
+            frame, note = _propeller_frame(model, spec, prefix, reference)
+            if frame is None:
+                notes.append(note)
+                continue
+            layout.propellers.append(spec), frames.append(frame)
+    layout.propeller_body = np.array([f[0] for f in frames], dtype=np.int64)
+    layout.propeller_pos = np.array([f[1] for f in frames]).reshape(-1, 3)
+    layout.propeller_axis = np.array([f[2] for f in frames]).reshape(-1, 3)
+    layout.propeller_dof = np.array([f[3] for f in frames], dtype=np.int64)
+    layout.propeller_sign = np.array([f[4] for f in frames])
     return layout, kept_surfaces, kept_floats, notes
 
 
 def build(model, surfaces=(), floats=(), prefix="", num_envs=1, backend=None, settings=None, water=None, wind=(0.0, 0.0, 0.0),
-          current=(0.0, 0.0, 0.0), controller_density=0.0):
+          current=(0.0, 0.0, 0.0), controller_density=0.0, propellers=()):
     """A RobotFluids for a model, and notes on what was left out.
 
     controller_density: 0 for every surface in the medium it names; a density [kg/m3] puts
     every surface that is not on "auto" in a fluid of that density.
     """
-    layout, surfaces, floats, notes = layout_from_model(model, surfaces, floats, prefix)
+    layout, surfaces, floats, notes = layout_from_model(model, surfaces, floats, prefix, propellers)
     if water is not None and backend is not None and water.xp is not backend:  # a Water made for another backend
-        water = type(water)(water.level, water.waves, water.extent, backend=backend)
-    return RobotFluids(layout, surfaces, controller_density, floats, num_envs, backend, settings or Settings(), water, wind, current), notes
+        water = type(water)(water.level, water.given, water.extent, backend=backend, gravity=water.gravity)
+    return RobotFluids(layout, surfaces, controller_density, floats, num_envs, backend, settings or Settings(), water, wind, current,
+                       layout.propellers), notes
 
 
 class MujocoFluids:
@@ -186,8 +230,11 @@ class MujocoFluids:
 
     surfaces: Surface(site=.. | geom=.. | body=.., chord=.., span=.., ...) for each wing or
     fin. floats: Float(geom=.. | body=.., density=.., hydrodynamic=..) for each shape that
-    floats or sinks. settings: Settings. water: Water, or None for none. wind, current: the
-    air's and the water's own velocity [m/s]. notes: what was left out, and why.
+    floats or sinks. propellers: Propeller(site=.., diameter=.., pitch=.., ...) for each
+    propeller or rotor; how fast they turn is that of their hinge (Propeller(joint=..)), or
+    what set_propeller_speed() says. settings: Settings. water: Water, or None for none.
+    wind, current: the air's and the water's own velocity [m/s]. notes: what was left out,
+    and why.
 
     fresh: where the bodies are and how they move is worked out from qpos and qvel before
     the forces are (mj_step leaves in the data what it found before it moved the bodies: a
@@ -195,10 +242,20 @@ class MujocoFluids:
     """
 
     def __init__(self, model, surfaces=(), floats=(), prefix="", settings=None, water=None, wind=(0.0, 0.0, 0.0),
-                 current=(0.0, 0.0, 0.0), fresh=True):
+                 current=(0.0, 0.0, 0.0), fresh=True, propellers=()):
         self.model, self.fresh = model, fresh
-        self.fluids, self.notes = build(model, surfaces, floats, prefix, settings=settings, water=water, wind=wind, current=current)
+        self.fluids, self.notes = build(model, surfaces, floats, prefix, settings=settings, water=water, wind=wind, current=current,
+                                        propellers=propellers)
         self._last = np.zeros((model.nbody, 6))
+        layout = self.fluids.layout
+        self._speed = np.zeros(len(layout.propeller_dof))  # of the propellers without a hinge, as set
+        self._hinged = layout.propeller_dof >= 0
+
+    def set_propeller_speed(self, speed):
+        """How fast the propellers turn [rad/s], one each in the order given (those left
+        out, see notes, not counted): above zero pushing along their axes, below zero
+        turned the other way. Stays until set again. (One with a hinge turns as its hinge.)"""
+        self._speed = np.zeros(len(self._speed)) + np.asarray(speed, dtype=float)
 
     def reset(self):
         self.fluids.reset()
@@ -213,6 +270,10 @@ class MujocoFluids:
             mujoco.mj_kinematics(self.model, data)
             mujoco.mj_comPos(self.model, data)
             mujoco.mj_comVel(self.model, data)
+        if len(self._speed):
+            layout = self.fluids.layout
+            hinge = layout.propeller_sign * data.qvel[np.maximum(layout.propeller_dof, 0)]
+            self.fluids.set_propeller_speed(np.where(self._hinged, hinge, self._speed)[None])
         state = {"xpos": data.xpos[None], "xipos": data.xipos[None], "subtree_com": data.subtree_com[None],
                  "xmat": data.xmat.reshape(1, n, 3, 3), "ximat": data.ximat.reshape(1, n, 3, 3), "cvel": data.cvel[None]}
         return self.fluids.wrench(state, data.time)[0]

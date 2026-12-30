@@ -442,10 +442,11 @@ class FloatingBodies:
 
     # ---- the shapes where they are, this step ---------------------------------------------
 
-    def wetting(self, link_position, R, water, time=0.0):
+    def wetting(self, link_position, R, water, time=0.0, wave_motion=True):
         """Where the shapes are and how far under, worked out once a step for all that
         follows: a Wetting. water: a WaterSurface, or the height of level water. time: the
-        simulation's [s], a number or (B, 1, 1)."""
+        simulation's [s], a number or (B, 1, 1). wave_motion: with the water's own motion
+        in waves, where the water has one (trains of waves); False: as if it stood still."""
         xp = self.xp
         wet = Wetting()
         wet.position, wet.R = link_position, R
@@ -466,6 +467,12 @@ class FloatingBodies:
         # The shape's axes in the world, as columns; and as rows.
         wet.axes = R @ self.axes_as_columns
         wet.axes_back = _transposed(xp, wet.axes)
+        wet.stream, wet.flowing, wet.quickening = None, None, None
+        if wave_motion and _moves(water):
+            wet.stream, quickening = water.motion(wet.points, time)
+            total = xp.sum(wet.under, -1)
+            middle = lambda x: xp.sum(x * wet.under[..., None], 2) / xp.where(total > 0.0, total, 1.0)[..., None]
+            wet.flowing, wet.quickening = middle(wet.stream), middle(quickening)
         return wet
 
     def _parts(self, wet, centre_of_mass, through, angular_velocity):
@@ -482,7 +489,7 @@ class FloatingBodies:
 
     # ---- buoyancy ------------------------------------------------------------------------
 
-    def buoyancy(self, body_mass, link_position, R, water, time=0.0, water_density=1000.0, gravity=9.81, about=None):
+    def buoyancy(self, body_mass, link_position, R, water, time=0.0, water_density=1000.0, gravity=9.81, about=None, wave_motion=True):
         """The water's pressure on the shape's skin, rho g times the depth, summed over the
         skin that is under: the force, the torque about the point 'about' (the link's origin
         without), (B, L, 3) each, and the share of the shape's volume that is under, (B, L).
@@ -497,6 +504,12 @@ class FloatingBodies:
         The force is that of the shape's own volume, times what the link is to displace
         (displaced_volume()) against it. water: a WaterSurface, or the height of level water.
         time: the simulation's [s], a number or (B, 1, 1).
+
+        Under trains of waves (Wave, sea()) the pressure is the water's own: what a wave adds
+        to it fades with the depth, by e^(k z), so that a body far under is not moved by the
+        waves over it (WaterSurface.head()). Summed over the skin, this is the force the
+        waves have on a body that is in their way without changing them (Froude and Krylov).
+        wave_motion=False: the depth under the surface straight above, as for other waves.
         """
         xp = self.xp
         B, L, T, N = self.num_envs, self.L, self.T, self.hull_corners.shape[1]
@@ -504,9 +517,12 @@ class FloatingBodies:
             origin = link_position if about is None else about
             # The skin's corners, each once: where they are (from 'about') and how deep.
             turned = xp.sum(R[:, :, None, :, :] * self.hull_corners[:, :, None, :], -1)
-            level, _ = _sample(xp, water, link_position[:, :, None, :] + turned, time)
             from_origin = turned + (link_position - origin)[:, :, None, :]
-            depths = level - (link_position[:, :, None, 2] + turned[..., 2])
+            if wave_motion and _moves(water):
+                depths = water.head(link_position[:, :, None, :] + turned, time)
+            else:
+                level, _ = _sample(xp, water, link_position[:, :, None, :] + turned, time)
+                depths = level - (link_position[:, :, None, 2] + turned[..., 2])
             # ... and the triangles of them.
             p = from_origin.reshape((B, L * N, 3))[:, self.hull_pick].reshape((B, L, T, 3, 3))
             depth = depths.reshape((B, L * N))[:, self.hull_pick].reshape((B, L, T, 3))
@@ -568,6 +584,8 @@ class FloatingBodies:
             share = xp.where(active[..., None], wet.under, 0.0) / wet.count[..., None]
             through = velocity - self._everywhere(xp, current)
             arm, moving = self._parts(wet, centre_of_mass, through, angular_velocity)
+            if wet.stream is not None:  # through the water as it moves in the waves
+                moving = moving - wet.stream
             # The Reynolds number: by the speed of the shape's parts (so one that only turns
             # has one too) and the shape's length along its motion (its longest, if it has none).
             speed = xp.sqrt(xp.sum(through * through, -1))
@@ -629,6 +647,8 @@ class FloatingBodies:
             if in_water is not None:
                 live = live & in_water[..., None]
             through = velocity - self._everywhere(xp, current)
+            if wet.flowing is not None:  # through the water as it moves in the waves
+                through = through - wet.flowing
             flat = xp.stack([through[..., 0], through[..., 1], through[..., 0] * 0.0], -1)
             U = xp.sqrt(xp.sum(flat * flat, -1))
             going = (U > 1e-3) & (gravity > 0.0)
@@ -685,12 +705,16 @@ class FloatingBodies:
         return xp.where(self.is_kind[SPHERE][..., None, None], pace,
                         xp.where(self.is_kind[CYLINDER][..., None, None], xp.stack([across, across, xp.abs(own[..., 2])], -1), xp.abs(own)))
 
-    def _held(self, xp, wet, hold, reads):
+    def _held(self, xp, wet, hold, reads, flow=None):
         """What the parts hold of the body's velocity and turning, K (B, L, 6, 6): each part
         holds 'hold' [N s/m] along each of the shape's axes, (B, L, V, 3), of the motion it
-        has, which 'reads' gives from the body's, (B, L, V, 3, 6)."""
+        has, which 'reads' gives from the body's, (B, L, V, 3, 6). With flow, the fluid's
+        own motion at the parts, (B, L, V, 3): also what that pushes the body with, (B, L, 6)."""
         along = (wet.axes[:, :, None, :, :] * hold[..., None, :]) @ wet.axes_back[:, :, None, :, :]  # in the world, (B, L, V, 3, 3)
-        return xp.sum(_transposed(xp, reads) @ (along @ reads), 2)
+        K = xp.sum(_transposed(xp, reads) @ (along @ reads), 2)
+        if flow is None:
+            return K
+        return K, xp.sum(_transposed(xp, reads) @ (along @ flow[..., None]), 2)[..., 0]
 
     def pressure(self, wet, centre_of_mass, through, angular_velocity, water_density, blown, air=True):
         """The pressure of the water and of the air on the shape's faces as it moves: on
@@ -699,8 +723,9 @@ class FloatingBodies:
         shape - in the water as far as it is under, in the air as far as it is not - with the
         motion that part has and where it is. Given as what the water and the air hold of
         the body's velocity (through the water) and turning, two K of (B, L, 6, 6), and what
-        the air pushes with on a body at rest in the water, (B, L, 6): the force and the
-        torque about the centre of mass are push - (K_water + K_air) (velocity, turning).
+        the air - and the water, where it moves in waves (wet.stream) - pushes with on a
+        body at rest in the water, (B, L, 6): the force and the torque about the centre of
+        mass are push - (K_water + K_air) (velocity, turning).
 
         blown: the air's motion through the water, (B, 1, 3). air=False: the water alone.
         """
@@ -716,14 +741,19 @@ class FloatingBodies:
         share = (wet.under / wet.count[..., None])[..., None]
         dry = (xp.where(self.voxel_valid & wet.standing[..., None], 1.0 - wet.under, 0.0) / wet.count[..., None])[..., None]
         sound = lambda hold: xp.where(xp.isfinite(hold), hold, 0.0)
-        own = xp.sum(wet.axes[:, :, None, :, :] * moving[..., :, None], -2)
-        K_water = self._held(xp, wet, sound(0.5 * water_density * areas * self._met(xp, own) * share), reads)
+        in_water = moving if wet.stream is None else moving - wet.stream
+        own = xp.sum(wet.axes[:, :, None, :, :] * in_water[..., :, None], -2)
+        K_water = self._held(xp, wet, sound(0.5 * water_density * areas * self._met(xp, own) * share), reads, wet.stream)
+        if wet.stream is not None:
+            K_water, carried = K_water
+        else:
+            carried = K_water[..., 0] * 0.0
         if not air:
-            return K_water, K_water * 0.0, K_water[..., 0] * 0.0
+            return K_water, K_water * 0.0, carried
         in_air = xp.sum(wet.axes[:, :, None, :, :] * (moving - blown[:, :, None, :])[..., :, None], -2)
         K_air = self._held(xp, wet, sound(0.5 * self.hydro["air_density"][:, None, None] * areas * self._met(xp, in_air) * dry), reads)
         push = (K_air[..., :, :3] @ (blown + xp.zeros((self.num_envs, self.L, 3)))[..., None])[..., 0]
-        return K_water, K_air, push
+        return K_water, K_air, push + carried
 
     def water_taken(self, wet, centre_of_mass, water_density):
         """The water the shapes take along (their added mass) as an inertia about the centre
@@ -863,9 +893,17 @@ class FloatingBodies:
                 others = xp.where(st["drag_known"][..., None], gained - st["drag"], 0.0 if others is None else others)
                 taken, share = self.water_taken(wet, centre_of_mass, water_density)
                 if wave_making and gravity > 0.0:
-                    K = K + self.wave_making(wet, mass, inertia, taken, centre_of_mass, water_density, gravity)
+                    making = self.wave_making(wet, mass, inertia, taken, centre_of_mass, water_density, gravity)
+                    K = K + making
+                    if wet.flowing is not None:  # a body that goes up and down with the water makes no waves
+                        push = push + (making[..., :, :3] @ wet.flowing[..., None])[..., 0]
                 # (Going deeper, the water newly taken along is given the body's motion; coming out, none is given back.)
                 before = xp.where((st["drag_known"] & (share >= st["share"]))[..., None, None], st["taken"], taken)
+                if wet.flowing is not None:
+                    # The water taken along is that of the waves: it has their motion before the body takes it, and
+                    # quickens as they do - the body is held to the water as it moves, not to water at rest.
+                    then = wet.flowing + dt * wet.quickening
+                    push = push + ((taken[..., :, :3] @ then[..., None])[..., 0] - (before[..., :, :3] @ wet.flowing[..., None])[..., 0]) / dt
                 had = ((M + before) @ twist[..., None])[..., 0]
                 ahead = xp.solve(M + taken + dt * K, had + dt * (others + push))
                 twist_then = xp.where((free & xp.isfinite(xp.sum(ahead, -1)))[..., None], ahead, twist)
@@ -886,7 +924,9 @@ class Wetting:
     voxel of it, (B, L); points: the voxels' middles, (B, L, V, 3); level: the water's
     height there, under: how far each is under (0 to 1; 0 for what is no voxel), (B, L, V);
     count: the voxels of a shape, (L,); axes, axes_back: the shape's axes in the world as
-    columns and as rows, (B, L, 3, 3)."""
+    columns and as rows, (B, L, 3, 3); stream: the water's own velocity at the voxels in
+    waves, (B, L, V, 3), flowing and quickening: its velocity and acceleration in the
+    middle of what is under, (B, L, 3) - or None, where the water has no motion of its own."""
 
 
 def _transposed(xp, a):
@@ -910,6 +950,11 @@ def bessel_j0(xp, x):
     f = 0.79788456 + u * (-0.00000077 + u * (-0.0055274 + u * (-0.00009512 + u * (0.00137237 + u * (-0.00072805 + u * 0.00014476)))))
     theta = big - 0.78539816 + u * (-0.04166397 + u * (-0.00003954 + u * (0.00262573 + u * (-0.00054125 + u * (-0.00029333 + u * 0.00013558)))))
     return xp.where(x <= 3.0, small, f * xp.cos(theta) / xp.sqrt(big))
+
+
+def _moves(water):
+    """Whether the water's own motion is known (trains of waves)."""
+    return isinstance(water, WaterSurface) and water.moves
 
 
 def _sample(xp, water, points, time):

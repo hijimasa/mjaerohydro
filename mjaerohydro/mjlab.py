@@ -28,8 +28,15 @@ apply_external_force_torque) and this one take each other's away.
 """
 from __future__ import annotations
 
+import numpy as np
+
 from .mujoco import build
 from .robot import Settings
+
+
+def torch_like(torch, value, like):
+    """A value as a tensor of the shape, kind and place of another."""
+    return torch.zeros_like(like) + torch.as_tensor(value, dtype=like.dtype, device=like.device)
 
 
 def _matrices(torch, quat):
@@ -62,7 +69,7 @@ class MjlabFluids:
     """
 
     def __init__(self, sim, surfaces=(), floats=(), prefix="", step_dt=None, settings=None, water=None, wind=(0.0, 0.0, 0.0),
-                 current=(0.0, 0.0, 0.0), dtype=None):
+                 current=(0.0, 0.0, 0.0), dtype=None, propellers=()):
         import torch
 
         from .backend import TorchBackend
@@ -71,22 +78,36 @@ class MjlabFluids:
         self.dtype = dtype or torch.float32
         backend = TorchBackend(device=sim.device, dtype=self.dtype)
         self.fluids, self.notes = build(sim.mj_model, surfaces, floats, prefix, num_envs=sim.num_envs, backend=backend,
-                                        settings=settings or Settings(), water=water, wind=wind, current=current)
+                                        settings=settings or Settings(), water=water, wind=wind, current=current, propellers=propellers)
         if step_dt is not None:
             self.fluids.layout.timestep = float(step_dt)
         layout = self.fluids.layout
-        touched = sorted(set(layout.surface_anchor.tolist()) | set(layout.float_body.tolist()))
+        touched = sorted(set(layout.surface_anchor.tolist()) | set(layout.float_body.tolist()) | set(layout.propeller_body.tolist()))
+        # The propellers with a hinge turn as it does; the others as set_propeller_speed() says.
+        self._dof = torch.as_tensor(np.maximum(layout.propeller_dof, 0), dtype=torch.long, device=sim.device)
+        self._hinged = torch.as_tensor(layout.propeller_dof >= 0, device=sim.device)
+        self._sign = torch.as_tensor(layout.propeller_sign, dtype=self.dtype, device=sim.device)
+        self._speed = torch.zeros((sim.num_envs, len(layout.propeller_dof)), dtype=self.dtype, device=sim.device)
         self.bodies = torch.as_tensor(touched, dtype=torch.long, device=sim.device)
         self.body_iquat = torch.as_tensor(sim.mj_model.body_iquat, dtype=self.dtype, device=sim.device)
 
     def reset(self, env_ids=None):
         self.fluids.reset(env_ids)
 
+    def set_propeller_speed(self, speed):
+        """How fast the propellers turn [rad/s], (num_envs, P) or what goes with it: above
+        zero pushing along their axes. Stays until set again. (One with a hinge turns as
+        its hinge.)"""
+        self._speed = torch_like(self.torch, speed, self._speed)
+
     def wrench(self):
         """(num_envs, nbody, 6): the forces and torques of this step."""
         torch, data = self.torch, self.sim.data
         tensor = lambda x: torch.as_tensor(x, device=self.sim.device).to(self.dtype)
         xquat = tensor(data.xquat)
+        if self._speed.shape[1]:
+            hinge = self._sign * tensor(data.qvel)[:, self._dof]
+            self.fluids.set_propeller_speed(torch.where(self._hinged, hinge, self._speed))
         state = {"xpos": tensor(data.xpos), "xipos": tensor(data.xipos), "subtree_com": tensor(data.subtree_com), "cvel": tensor(data.cvel),
                  "xmat": _matrices(torch, xquat), "ximat": _matrices(torch, _multiply(torch, xquat, self.body_iquat))}
         return self.fluids.wrench(state, tensor(data.time).reshape(-1))
