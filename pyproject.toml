@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "mjaerohydro"
-version = "0.1.0"
-description = "Aerodynamic surfaces, buoyancy and hydrodynamic resistance for robots in MuJoCo, batched on numpy or torch"
+version = "0.9.0"
+description = "Wings, buoyancy, the water's resistance, propellers and waves for robots in MuJoCo, batched on numpy or torch"
 readme = "README.md"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.10"
 dependencies = ["numpy"]
 

@@ -40,11 +40,15 @@ to `xfrc_applied`.
 
 ## Status
 
+Version 0.9.0. It is not 1.0 because it has not been run on a GPU nor against mjlab itself; all else below has.
+
 | Part | State |
 |---|---|
 | The models (`aero.py`, `water.py`, `buoyancy.py`) | agree with a C++ implementation of the same to 1e-14 (aerodynamics, but for the lifting line) and within 1e-9 (water, but for the drag of the form) |
 | The lifting line | agrees with the theory: an elliptic wing's lift, downwash and induced drag within 2 %, a rectangular wing's within 1 % of Glauert's figures (48 elements; 6 elements: 2 % and 3 %) |
 | MuJoCo on the CPU (`mujoco.py`) | bodies sink, rise, coast, spin and drift as worked out by hand (a sinking cube's speed to 1e-9 m/s) |
+| Propellers (`propeller.py`) | agree with blade elements and momentum for a rotor standing still (thrust within 3 %) and stay within what momentum allows; not compared with a measured propeller |
+| Trains of waves (`water.py`) | the pressure's fall is the water's acceleration to 1e-9; a body as dense as water goes round with the water (within 1 %), a float is carried on as the water is |
 | mjlab (`mjlab.py`) | **experimental: never run against mjlab.** Written from mjlab 1.6.0's source; tried only on a stand-in (below) |
 | GPU | not run. torch on the CPU is |
 
