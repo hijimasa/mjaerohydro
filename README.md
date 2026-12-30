@@ -33,6 +33,11 @@ to `xfrc_applied`.
 | ![A glider beside the same body without wings](docs/aero.gif) | ![Shapes of different densities dropped into water](docs/hydro.gif) |
 | Thrown level at 12 m/s from 30 m: with wings (white) it glides 81 m in 7 s and is still 23 m up; without (red) it is on the ground after 3 s. [examples/glider.py](examples/glider.py) | Densities of 0.3, 0.6, 0.9 and 2 of the water's: the lighter, the higher it floats, the last sinks; a current of 0.15 m/s carries the floating ones along. [examples/floating.py](examples/floating.py) |
 
+| Propellers | Waves |
+|---|---|
+| ![A boat driven by a propeller and a quadrotor over it](docs/propeller.gif) | ![Two floats and a body under water in a wave](docs/waves.gif) |
+| A boat driven across a sea by its propeller at 900 turns a minute: 5.1 m in 10 s. Over it a quadrotor that hovers, turns its rotors 3 % faster for two seconds and comes to rest 1.5 m higher: the air it climbs through takes the thrust back. [examples/propellers.py](examples/propellers.py) | A wave 0.4 m high and 9.8 m long. The two floats ride it; the body as dense as water goes round under it as the water does (its path is drawn: 0.12 m up and down, the water's circle there 0.13 m) and is carried on with it, 0.21 m in 10 s. [examples/waves.py](examples/waves.py) |
+
 ## Status
 
 | Part | State |
@@ -409,8 +414,11 @@ it should be of the moment (after a `forward()`), not what a step left behind.
 python3 examples/glider.py                                   # prints where the glider is
 python3 examples/floating.py
 python3 examples/propellers.py                               # a boat driven across a sea, a quadrotor that hovers and climbs
+python3 examples/waves.py                                    # floats and a body under water in a wave
 MUJOCO_GL=egl python3 examples/glider.py --gif docs/aero.gif # the pictures above (needs Pillow)
 MUJOCO_GL=egl python3 examples/floating.py --gif docs/hydro.gif
+MUJOCO_GL=egl python3 examples/propellers.py --gif docs/propeller.gif
+MUJOCO_GL=egl python3 examples/waves.py --gif docs/waves.gif
 ```
 
 ## Tests

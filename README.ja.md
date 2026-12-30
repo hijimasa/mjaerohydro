@@ -27,6 +27,11 @@ MuJoCo 組み込みの流体力（`<option density viscosity>` の楕円体モ�
 | ![翼のあるグライダーと、翼のない同じ機体](docs/aero.gif) | ![密度の違う物体を水に落とす](docs/hydro.gif) |
 | 高さ 30 m から水平に 12 m/s で投げたところ。翼あり（白）は 7 秒で 81 m 滑空してまだ高さ 23 m、翼なし（赤）は 3 秒で地面に落ちます。[examples/glider.py](examples/glider.py) | 水に対する密度が 0.3・0.6・0.9・2 の物体。軽いものほど高く浮き、最後のものは沈みます。浮いているものは 0.15 m/s の水流で流されます。[examples/floating.py](examples/floating.py) |
 
+| プロペラ | 波 |
+|---|---|
+| ![プロペラで進む船と、その上のクアッドロータ](docs/propeller.gif) | ![波の中の 2 つの浮体と水中の物体](docs/waves.gif) |
+| 毎分 900 回転のプロペラで海面を進む船（10 秒で 5.1 m）。その上のクアッドロータはホバリングし、2 秒間だけロータを 3 % 速く回すと、1.5 m 高いところで止まります。上昇中は上からの流れで推力が減るためです。[examples/propellers.py](examples/propellers.py) | 波高 0.4 m、波長 9.8 m の波。2 つの浮体は波に乗り、水と同じ密度の物体は水中で水と同じように円を描きます（軌跡を表示。上下 0.12 m、その深さの水の円は 0.13 m）。水と一緒に少しずつ運ばれ、10 秒で 0.21 m 進みます。[examples/waves.py](examples/waves.py) |
+
 ## 現状
 
 | 部分 | 状態 |
@@ -368,8 +373,11 @@ mjlab の仕組み上、力は環境の 1 ステップに 1 回だけ計算さ�
 python3 examples/glider.py                                   # グライダーの位置を表示
 python3 examples/floating.py
 python3 examples/propellers.py                               # 海面を進む船と、ホバリングして上昇するクアッドロータ
+python3 examples/waves.py                                    # 波の中の浮体と水中の物体
 MUJOCO_GL=egl python3 examples/glider.py --gif docs/aero.gif # 上の動画を作る（Pillow が必要）
 MUJOCO_GL=egl python3 examples/floating.py --gif docs/hydro.gif
+MUJOCO_GL=egl python3 examples/propellers.py --gif docs/propeller.gif
+MUJOCO_GL=egl python3 examples/waves.py --gif docs/waves.gif
 ```
 
 ## テスト
