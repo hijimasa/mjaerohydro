@@ -60,7 +60,19 @@ pip install -e .                     # numpy only
 pip install -e ".[torch,mujoco,test]"
 ```
 
-Python 3.10 or later.
+Or without the clone, a release as it is:
+
+```bash
+pip install "git+https://github.com/hijimasa/mjaerohydro@v0.9.0"
+```
+
+Python 3.10 or later, and a pip that is not old. The pip that comes with Ubuntu 22.04 (22.0.2) says
+`Successfully installed UNKNOWN-0.0.0` and installs nothing: bring it up to date first, and install
+again.
+
+```bash
+python3 -m pip install -U pip
+```
 
 ## Use
 

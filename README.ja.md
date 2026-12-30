@@ -54,7 +54,19 @@ pip install -e .                     # numpy のみ
 pip install -e ".[torch,mujoco,test]"
 ```
 
-Python 3.10 以降が必要です。
+クローンせずに、リリースをそのまま入れることもできます。
+
+```bash
+pip install "git+https://github.com/hijimasa/mjaerohydro@v0.9.0"
+```
+
+Python 3.10 以降と、古すぎない pip が必要です。Ubuntu 22.04 に標準で入っている pip（22.0.2）では、
+`Successfully installed UNKNOWN-0.0.0` と表示されるだけで何も入りません。その場合は先に pip を更新してから、
+もう一度インストールしてください。
+
+```bash
+python3 -m pip install -U pip
+```
 
 ## 使い方
 
